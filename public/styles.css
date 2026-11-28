@@ -91,6 +91,22 @@ body {
   display: none !important;
 }
 
+/* ── Coquille applicative — la hauteur de la FENÊTRE, pas celle du contenu ─
+   Cause du vide observé sous le pied de page : `#app-shell` était un bloc de
+   hauteur naturelle (≈ 801 px) DANS un `body` déjà haut de la fenêtre — tout
+   le surplus restait sous le pied de page. En colonne flex avec
+   `min-height: 100dvh` (`dvh` et non `vh` : le `vh` ment sur mobile), la
+   coquille occupe TOUTE la fenêtre quand le contenu est plus court, et
+   grandit au-delà quand il est plus haut — la page défile alors normalement
+   (écrans sous FullHD), sans jamais comprimer ni rogner le contenu.
+   topbar : hauteur naturelle · contenu : élastique · footer : collé en bas. */
+#app-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
 /* ── Accessibilité (masqué à l'œil, lisible au lecteur d'écran) ───────── */
 
 .sr-only {
@@ -118,6 +134,8 @@ body {
 /* ── En-tête ─────────────────────────────────────────────────────────── */
 
 .topbar {
+  /* Hauteur NATURELLE : seule la zone de contenu absorbe le surplus. */
+  flex: 0 0 auto;
   position: sticky;
   top: 0;
   z-index: 20;
@@ -304,7 +322,16 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 .content {
   width: 100%;
   min-width: 0;
-  flex: 1;
+  /* `1 0 auto` : la zone de contenu ABSORBE le surplus de hauteur, mais sa
+     base reste la hauteur naturelle de son contenu — elle ne peut donc pas
+     être comprimée sous lui (sinon le contenu serait rogné au lieu de faire
+     défiler la page). `min-height: 0` est indispensable pour qu'un enfant
+     flex puisse rétrécir au lieu de déborder.
+     Colonne flex : l'onglet actif peut lui-même se répartir la hauteur. */
+  flex: 1 0 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   /* Marge verticale volontairement plus serrée que l'horizontale : l'onglet
      Activité doit tenir dans 1440×900 sans défilement (variante A). */
   padding: clamp(12px, 1.7vw, 18px) clamp(16px, 2.2vw, 26px);
@@ -516,7 +543,22 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
 /* ── Tableau de bord « Activité » ─────────────────────────────────────── */
 
+/* L'onglet entier se répartit la hauteur de la zone de contenu : en-tête et
+   bandeau de KPI à hauteur naturelle, cartes élastiques (voir `.dash`).
+   `flex: 1 0 auto` + `min-height: 0` : il absorbe le surplus et ne rétrécit
+   jamais sous son contenu — sur un écran court, c'est la PAGE qui défile. */
+#panel-activity {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
+}
+
 #panel-activity .panel-head { margin-bottom: 7px; }
+#panel-activity > .panel-head {
+  flex: 0 0 auto;
+  min-height: 0;
+}
 #panel-activity .panel-head h2 { font-size: 20px; }
 #panel-activity .panel-hint { font-size: 10.5px; max-width: 1100px; }
 #panel-activity .panel-head-actions .btn {
@@ -526,10 +568,34 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 #panel-activity .toolbar-status { font-size: 9.5px; }
 
 .dash {
-  display: grid;
+  /* Colonne flex : le bandeau de KPI garde sa hauteur NATURELLE, puis la
+     rangée des trois cartes et la carte « Derniers appels » se partagent la
+     hauteur restante dans un rapport 1.1 : 1 (les trois cartes nettement plus
+     hautes, comme la maquette).
+     `flex: <grow> 0 auto` = « prends le surplus, mais ne rétrécis JAMAIS sous
+     ta hauteur naturelle » : aucune hauteur en pixels, et sur un écran trop
+     court c'est la PAGE qui défile — aucune carte n'est rognée ni masquée. */
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  min-height: 0;
   gap: 8px;
   width: 100%;
   min-width: 0;
+}
+
+.dash > .kpi-grid {
+  flex: 0 0 auto;
+}
+
+.dash > .dash-row--top {
+  flex: 1.1 0 auto;
+  min-height: 0;
+}
+
+.dash > .calls-card {
+  flex: 1 0 auto;
+  min-height: 0;
 }
 
 /* Variante A : trois bandes fonctionnelles, puis les appels pleine largeur. */
@@ -544,8 +610,13 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 }
 
 .dash-block {
+  /* Colonne flex : en-tête en haut, corps élastique, note de bas de carte en
+     bas — la carte étirée par la grille reste lisible et alignée. */
+  display: flex;
+  flex-direction: column;
   width: 100%;
   min-width: 0;
+  min-height: 0;
   border: 1px solid var(--switchy-line);
   border-radius: var(--switchy-radius-lg);
   background: var(--switchy-glass);
@@ -595,6 +666,10 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   display: grid;
   gap: 5px;
   min-width: 0;
+  /* Corps ÉLASTIQUE : il absorbe la hauteur gagnée par la carte. Base
+     naturelle conservée (jamais comprimé sous son contenu). */
+  flex: 1 0 auto;
+  min-height: 0;
 }
 
 .dash-foot {
@@ -662,6 +737,9 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 .cap-list {
   display: grid;
   min-width: 0;
+  /* Les lignes fournisseur restent SERRÉES en haut : la hauteur gagnée par la
+     carte quand elle remplit l'écran ne les écarte pas les unes des autres. */
+  align-content: start;
 }
 
 .cap-row {
@@ -887,6 +965,32 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 .calls-table .calls-model { width: 35%; }
 .calls-table .calls-duration { width: 13%; }
 .calls-table .calls-tokens { width: 11%; }
+
+/* « Derniers appels » remplit sa bande : le corps de la carte devient une
+   colonne flex, le conteneur du tableau aussi, et le `<table>` est l'élément
+   ÉLASTIQUE de cette colonne — il prend donc la hauteur restante, et les
+   LIGNES se la répartissent (34 px à 1920×1080 au lieu de 23 px à l'arrêt).
+   C'est ce qui reproduit la maquette (lignes un peu plus hautes) sans figer
+   un seul pixel. `height: 22px` sur les cellules reste un PLANCHER : les
+   lignes ne s'écrasent jamais. Aucun `overflow` vertical n'est posé ici : si
+   la place manque, c'est la PAGE qui défile, pas le tableau qui se rogne. */
+.calls-card .dash-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.calls-card .table-wrap {
+  flex: 1 0 auto;
+  min-height: 0;
+  /* Colonne flex : rend la hauteur du conteneur EXPLOITABLE par le tableau
+     (un `height: 100%` sur le <table> ne serait pas résolu ici). */
+  display: flex;
+  flex-direction: column;
+}
+
+.calls-table {
+  flex: 1 0 auto;
+}
 
 .calls-table tbody tr:last-child td,
 .token-table tbody tr:last-child td,
@@ -1967,6 +2071,8 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 /* ── Pied de page ─────────────────────────────────────────────────────── */
 
 .footer {
+  /* Collé en bas de la fenêtre : hauteur naturelle, jamais étiré. */
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
