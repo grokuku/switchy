@@ -57,6 +57,11 @@
   --switchy-ring: 0 0 0 3px color-mix(in srgb, var(--switchy-accent) 24%, transparent);
   --switchy-shadow: var(--holaf-shadow, 0 18px 50px #0008);
   --switchy-fast: 140ms ease;
+
+  /* Échelle d'interface — vaut 1 par défaut : en dessous du FullHD rien ne
+     grossit (comportement historique). Le calcul n'est activé que si le
+     navigateur sait faire `zoom` + trigonométrie CSS + `dvh` (voir plus bas). */
+  --ui-scale: 1;
 }
 
 /* Le mode clair du thème (preset <famille>-light) pilote le color-scheme des
@@ -105,6 +110,68 @@ body {
   flex-direction: column;
   min-height: 100vh;
   min-height: 100dvh;
+}
+
+/* ── Échelle d'interface au-delà du FullHD ───────────────────────────────
+   Objectif : sur un écran plus grand que 1920×1080, TOUT grandit
+   proportionnellement (texte, tableaux, badges, cartes) — au lieu de laisser
+   des boîtes de plus en plus aérées avec une police de 15 px illisible de loin.
+
+   1. FACTEUR `--ui-scale` = min(largeur / 1920, hauteur / 1080), borné à
+      [1 ; 1.6]. Le `min()` des DEUX ratios est indispensable : avec le seul
+      ratio de largeur, une fenêtre large mais courte grossirait une mise en
+      page déjà plus haute que la fenêtre. Le plancher 1 interdit de RÉDUIRE
+      (sous le FullHD on ne touche à rien, le défilement de page reste admis).
+      Le plafond 1.6 évite des caractères géants sur écran démesuré : au-delà,
+      c'est la mise en page flex qui absorbe le surplus.
+
+      Le rapport longueur→nombre se fait par `tan(atan2(<longueur>, <longueur>))`
+      (la division de deux longueurs n'est pas permise dans `calc()`).
+
+   2. MÉCANISME : `zoom`, et non `transform: scale()`. `zoom` met à l'échelle
+      les `px` déjà écrits (~2000 lignes de CSS) et reste dans le flux :
+      `getBoundingClientRect`, `scrollHeight` et le centrage des overlays
+      restent justes, contrairement à `transform` qui n'affecte que le rendu.
+
+   3. PIÈGE N°1 : `min-height: 100dvh` sur cette coquille. Zoomée par `k`, elle
+      mesurerait `k × 100dvh` et la PAGE déflerait. On divise donc par `k` :
+      `calc(100dvh / var(--ui-scale))` → hauteur rendue = 100dvh exactement.
+
+   4. DÉGRADATION : tout est sous `@supports` — sans `zoom`, sans trigonométrie
+      CSS ou sans `dvh`, le bloc est ignoré, `--ui-scale` reste 1 et l'affichage
+      est celui d'avant (correct, simplement non agrandi). La compensation
+      `100dvh` vit dans le MÊME bloc : si elle était appliquée sans le `zoom`
+      (ou l'inverse), la coquille ne remplirait plus la fenêtre.
+
+   Le facteur est calculé en CSS pur : pas d'écouteur `resize`, pas de risque
+   de décalage entre le calcul et le rendu, et il fonctionne sans JS. */
+@supports (zoom: tan(atan2(1px, 1px))) and (min-height: calc(100dvh / tan(atan2(1px, 1px)))) {
+  :root {
+    --ui-scale: clamp(1, min(tan(atan2(100vw, 1920px)), tan(atan2(100dvh, 1080px))), 1.6);
+  }
+
+  #app-shell {
+    zoom: var(--ui-scale);
+    min-height: calc(100dvh / var(--ui-scale));
+  }
+
+  /* Modales / overlays : la brique holaf-modal les ajoute à `document.body`,
+     donc HORS de la coquille zoomée — sans ce bloc, le formulaire resterait à
+     14 px alors que le reste de l'interface grandit. On zoome l'overlay et on
+     compense ses deux dimensions (`100vw` et `100dvh` divisés par k) pour qu'il
+     couvre exactement la fenêtre. Les sélecteurs sont plus SPÉCIFIQUES que ceux
+     de vendor/holaf/holaf-modal.css (chargé après styles.css) : sans cela, le
+     `max-height: 88vh` de la brique l'emporterait et la modale serait rognée. */
+  body > .holaf-modal-overlay {
+    zoom: var(--ui-scale);
+    width: calc(100vw / var(--ui-scale));
+    height: calc(100dvh / var(--ui-scale));
+  }
+
+  body > .holaf-modal-overlay > .holaf-modal-root {
+    max-height: calc(88vh / var(--ui-scale));
+    max-width: calc(100vw / var(--ui-scale) - 24px);
+  }
 }
 
 /* ── Accessibilité (masqué à l'œil, lisible au lecteur d'écran) ───────── */
@@ -2105,6 +2172,19 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
     ),
     var(--switchy-bg);
   overflow: hidden;
+}
+
+/* Écran de connexion : même échelle que la coquille (c'est la même interface).
+   `position: relative` + `width: 100%` : le zoom y est sans risque. Il vit hors
+   de `#app-shell`, donc il lui faut SA propre compensation de `min-height` —
+   ⚠️ ce bloc doit rester APRÈS la règle de base ci-dessus (même spécificité :
+   c'est l'ordre du fichier qui tranche, sinon le zoom resterait sans
+   compensation et l'écran de connexion déflerait de k fois la fenêtre). */
+@supports (zoom: tan(atan2(1px, 1px))) and (min-height: calc(100dvh / tan(atan2(1px, 1px)))) {
+  .login-screen {
+    zoom: var(--ui-scale);
+    min-height: calc(100vh / var(--ui-scale));
+  }
 }
 
 .login-aurora {
