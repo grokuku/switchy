@@ -76,11 +76,20 @@ html[data-theme$="-light"] {
 
 html {
   height: 100%;
+  /* La fenêtre ne défile pas : c'est `.content` qui s'en charge (voir plus bas). */
+  overflow: hidden;
   -webkit-text-size-adjust: 100%;
 }
 
 body {
-  min-height: 100vh;
+  /* Barres du haut et du bas TOUJOURS visibles, sur TOUS les onglets :
+     la fenêtre ne défile pas (`overflow: hidden`), c'est la zone centrale
+     (`.content`) qui défile. `height: 100%` et non `min-height` : un `body`
+     élastique laisserait la page grandir et ferait sortir le pied de page
+     de l'écran. Les barres sont des FRÈRES FLEX de `.content` — donc jamais
+     superposées, elles DÉLIMITENT la zone d'affichage central. */
+  height: 100%;
+  overflow: hidden;
   margin: 0;
   display: flex;
   flex-direction: column;
@@ -96,32 +105,39 @@ body {
   display: none !important;
 }
 
-/* ── Coquille applicative — la hauteur de la FENÊTRE, pas celle du contenu ─
-   Cause du vide observé sous le pied de page : `#app-shell` était un bloc de
-   hauteur naturelle (≈ 801 px) DANS un `body` déjà haut de la fenêtre — tout
-   le surplus restait sous le pied de page. En colonne flex avec
-   `min-height: 100dvh` (`dvh` et non `vh` : le `vh` ment sur mobile), la
-   coquille occupe TOUTE la fenêtre quand le contenu est plus court, et
-   grandit au-delà quand il est plus haut — la page défile alors normalement
-   (écrans sous FullHD), sans jamais comprimer ni rogner le contenu.
-   topbar : hauteur naturelle · contenu : élastique · footer : collé en bas. */
+/* ── Coquille applicative — hauteur FIXE de la fenêtre ─────────────────
+   `height: 100dvh` (`dvh` et non `vh` : le `vh` ment sur mobile).
+   ⚠️ `height` et NON `min-height` : c'est le point clé de la mise en page.
+   Avec `min-height`, la coquille grandit avec son contenu, la page défile et
+   le pied de page sort de l'écran — l'utilisateur voyait les barres partir.
+   Avec `height`, la coquille fait EXACTEMENT la fenêtre et `overflow: hidden`
+   empêche tout débordement : ce sont les barres (frères flex, `flex: 0 0
+   auto`) qui sont toujours visibles, et `.content` (`flex: 1 1 auto` +
+   `overflow-y: auto`) qui défile à l'intérieur de l'espace laissé.
+   Aucune des deux barres n'est `sticky`/`fixed` : elles ne recouvrent jamais
+   le contenu, elles bornent la zone d'affichage central. */
 #app-shell {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
-  min-height: 100dvh;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 
-/* ── Échelle d'interface au-delà du FullHD ───────────────────────────────
-   Objectif : sur un écran plus grand que 1920×1080, TOUT grandit
-   proportionnellement (texte, tableaux, badges, cartes) — au lieu de laisser
-   des boîtes de plus en plus aérées avec une police de 15 px illisible de loin.
+/* ── Échelle d'interface au-delà du FullHD — ONGLET « ACTIVITÉ » SEUL ────
+   Objectif : sur le tableau de bord « Activité », sur un écran plus grand que
+   1920×1080, le texte et les cartes grandissent proportionnellement — la
+   police de 10,5 px y était illisible de loin.
+   ⚠️ PÉRIMÈTRE : l'échelle ne s'applique QU'À `#panel-activity`. Le reste de
+   l'interface (barre du haut, pied de page, onglets Services / Fournisseurs /
+   Réglages, écran de connexion, modales) reste à 1 — la demande utilisateur
+   ne portait que sur l'onglet Activité.
 
    1. FACTEUR `--ui-scale` = min(largeur / 1920, hauteur / 1080), borné à
       [1 ; 1.6]. Le `min()` des DEUX ratios est indispensable : avec le seul
       ratio de largeur, une fenêtre large mais courte grossirait une mise en
       page déjà plus haute que la fenêtre. Le plancher 1 interdit de RÉDUIRE
-      (sous le FullHD on ne touche à rien, le défilement de page reste admis).
+      (sous le FullHD rien ne grossit ; c'est `.content` qui défile alors).
       Le plafond 1.6 évite des caractères géants sur écran démesuré : au-delà,
       c'est la mise en page flex qui absorbe le surplus.
 
@@ -133,15 +149,18 @@ body {
       `getBoundingClientRect`, `scrollHeight` et le centrage des overlays
       restent justes, contrairement à `transform` qui n'affecte que le rendu.
 
-   3. PIÈGE N°1 : `min-height: 100dvh` sur cette coquille. Zoomée par `k`, elle
-      mesurerait `k × 100dvh` et la PAGE déflerait. On divise donc par `k` :
-      `calc(100dvh / var(--ui-scale))` → hauteur rendue = 100dvh exactement.
+   3. PIÈGE : zoomé par `k`, le panneau de l'onglet « Activité » mesurerait
+      `k × sa hauteur`. On divise donc sa hauteur par `k` :
+      `calc(100% / var(--ui-scale))` → hauteur RENDUE = 100 % de la zone de
+      contenu (mesuré : 1206,5 px à 2560×1346, facteur 1,2463). `min-height`
+      et non `height` : le panneau peut grandir au-delà de la zone (c'est
+      alors `.content` qui défile), il n'est jamais rogné.
 
    4. DÉGRADATION : tout est sous `@supports` — sans `zoom`, sans trigonométrie
       CSS ou sans `dvh`, le bloc est ignoré, `--ui-scale` reste 1 et l'affichage
-      est celui d'avant (correct, simplement non agrandi). La compensation
-      `100dvh` vit dans le MÊME bloc : si elle était appliquée sans le `zoom`
-      (ou l'inverse), la coquille ne remplirait plus la fenêtre.
+      est celui d'avant (correct, simplement non agrandi). Le facteur vit dans
+      le MÊME bloc que son application : une compensation appliquée sans le
+      `zoom` (ou l'inverse) déformerait le panneau.
 
    Le facteur est calculé en CSS pur : pas d'écouteur `resize`, pas de risque
    de décalage entre le calcul et le rendu, et il fonctionne sans JS. */
@@ -150,27 +169,19 @@ body {
     --ui-scale: clamp(1, min(tan(atan2(100vw, 1920px)), tan(atan2(100dvh, 1080px))), 1.6);
   }
 
-  #app-shell {
-    zoom: var(--ui-scale);
-    min-height: calc(100dvh / var(--ui-scale));
-  }
+  /* SEUL l'onglet « Activité » est agrandi (le zoom se propage à ses
+     descendants par héritage). Barre du haut, pied de page, onglets Services /
+     Fournisseurs / Réglages, écran de connexion et modales restent à 1.
 
-  /* Modales / overlays : la brique holaf-modal les ajoute à `document.body`,
-     donc HORS de la coquille zoomée — sans ce bloc, le formulaire resterait à
-     14 px alors que le reste de l'interface grandit. On zoome l'overlay et on
-     compense ses deux dimensions (`100vw` et `100dvh` divisés par k) pour qu'il
-     couvre exactement la fenêtre. Les sélecteurs sont plus SPÉCIFIQUES que ceux
-     de vendor/holaf/holaf-modal.css (chargé après styles.css) : sans cela, le
-     `max-height: 88vh` de la brique l'emporterait et la modale serait rognée. */
-  body > .holaf-modal-overlay {
+     PIÈGE : zoomé par k, le panneau mesurerait k × sa hauteur. On divise donc
+     sa hauteur par k (`calc(100% / k)`), ce qui le rend EXACTEMENT aussi haut
+     que l'espace disponible entre la barre du haut et le pied de page : il
+     continue de remplir la zone d'affichage central, sans la déborder.
+     `min-height` (et non `height`) : si son contenu est plus haut, le panneau
+     grandit et c'est `.content` — jamais la page — qui défile. */
+  #panel-activity {
     zoom: var(--ui-scale);
-    width: calc(100vw / var(--ui-scale));
-    height: calc(100dvh / var(--ui-scale));
-  }
-
-  body > .holaf-modal-overlay > .holaf-modal-root {
-    max-height: calc(88vh / var(--ui-scale));
-    max-width: calc(100vw / var(--ui-scale) - 24px);
+    min-height: calc(100% / var(--ui-scale));
   }
 }
 
@@ -201,11 +212,10 @@ body {
 /* ── En-tête ─────────────────────────────────────────────────────────── */
 
 .topbar {
-  /* Hauteur NATURELLE : seule la zone de contenu absorbe le surplus. */
+  /* Hauteur NATURELLE, jamais étirée, jamais recouvrante : la barre est un
+     frère flex du contenu (aucun `position: sticky`/`fixed`, donc aucun
+     `top:`). Elle reste visible parce que la coquille ne défile pas. */
   flex: 0 0 auto;
-  position: sticky;
-  top: 0;
-  z-index: 20;
   border-bottom: 1px solid var(--switchy-line);
   background: color-mix(in srgb, var(--switchy-bg) 82%, transparent);
   backdrop-filter: blur(16px) saturate(140%);
@@ -389,14 +399,17 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 .content {
   width: 100%;
   min-width: 0;
-  /* `1 0 auto` : la zone de contenu ABSORBE le surplus de hauteur, mais sa
-     base reste la hauteur naturelle de son contenu — elle ne peut donc pas
-     être comprimée sous lui (sinon le contenu serait rogné au lieu de faire
-     défiler la page). `min-height: 0` est indispensable pour qu'un enfant
-     flex puisse rétrécir au lieu de déborder.
+  /* ZONE DÉFILANTE de l'application : barre du haut et pied de page restent
+     fixes autour d'elle, sur tous les onglets, sans jamais la recouvrir.
+     `flex: 1 1 auto` = prend la hauteur restante ET peut rétrécir ;
+     `min-height: 0` est INDISPENSABLE (sans lui, un enfant flex refuse de
+     descendre sous sa hauteur de contenu et déborde sur le pied de page) ;
+     `overflow-y: auto` fait défiler la zone centrale, jamais la page.
      Colonne flex : l'onglet actif peut lui-même se répartir la hauteur. */
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   /* Marge verticale volontairement plus serrée que l'horizontale : l'onglet
@@ -2138,7 +2151,9 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 /* ── Pied de page ─────────────────────────────────────────────────────── */
 
 .footer {
-  /* Collé en bas de la fenêtre : hauteur naturelle, jamais étiré. */
+  /* Collé en bas de la fenêtre : frère flex du contenu, hauteur naturelle,
+     jamais étiré, jamais recouvrant (aucun `position: sticky`/`fixed`) — il
+     ne fait pas partie de la zone défilante. */
   flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
@@ -2160,9 +2175,17 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 .login-screen {
   position: relative;
   width: 100%;
-  min-height: 100vh;
+  /* Vit hors de la coquille (la page ne défile plus : `body` est en
+     `overflow: hidden`). C'est donc LUI qui occupe la fenêtre et, si la carte
+     ne tient pas (petit écran), qui défile — rien n'est rogné. `align-content:
+     safe center` garde le haut de la carte atteignable quand elle déborde. */
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: grid;
   place-items: center;
+  align-content: safe center;
   padding: clamp(18px, 4vw, 48px);
   background:
     radial-gradient(
@@ -2171,20 +2194,6 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
       transparent 60%
     ),
     var(--switchy-bg);
-  overflow: hidden;
-}
-
-/* Écran de connexion : même échelle que la coquille (c'est la même interface).
-   `position: relative` + `width: 100%` : le zoom y est sans risque. Il vit hors
-   de `#app-shell`, donc il lui faut SA propre compensation de `min-height` —
-   ⚠️ ce bloc doit rester APRÈS la règle de base ci-dessus (même spécificité :
-   c'est l'ordre du fichier qui tranche, sinon le zoom resterait sans
-   compensation et l'écran de connexion déflerait de k fois la fenêtre). */
-@supports (zoom: tan(atan2(1px, 1px))) and (min-height: calc(100dvh / tan(atan2(1px, 1px)))) {
-  .login-screen {
-    zoom: var(--ui-scale);
-    min-height: calc(100vh / var(--ui-scale));
-  }
 }
 
 .login-aurora {

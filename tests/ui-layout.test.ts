@@ -88,43 +88,69 @@ describe("Mise en page — cartes de grille uniformes", () => {
 });
 
 /**
- * Onglet « Activité » — REMPLIT la hauteur de la fenêtre (aucun vide sous le
- * pied de page, aucun défilement de page à partir du FullHD).
+ * Barres fixes + zone centrale défilante — la PAGE ne défile jamais.
  *
- * Cause historique du vide : `#app-shell` était un bloc de hauteur NATURELLE
- * (≈ 801 px) dans un `body` déjà haut de la fenêtre — les ~279 px restants
- * s'affichaient SOUS le pied de page, et rien ne les absorbait. Le correctif
- * est ADAPTATIF (aucune hauteur en pixels) : la coquille fait la hauteur de la
- * fenêtre en `dvh`, le contenu est élastique et se répartit entre la rangée
- * des trois cartes et « Derniers appels » ; sur un écran trop court, c'est la
- * PAGE qui défile (les cartes ne sont ni comprimées ni rognées).
+ * Exigence utilisateur : « la barre du bas (tout comme celle du haut) doit être
+ * fixe […] et je ne veux pas qu'elles soient par-dessus l'affichage central, je
+ * veux que ça définisse la zone d'affichage central ».
+ *
+ * Structure retenue (aucune superposition) : `#app-shell` à hauteur FIXE
+ * (`height`, jamais `min-height` — sinon la coquille grandit avec son contenu,
+ * la page défile et le pied de page sort de l'écran), barres et contenu sont
+ * des FRÈRES FLEX : `.topbar` / `.footer` en `flex: 0 0 auto` (jamais
+ * `sticky`/`fixed`), `.content` en `flex: 1 1 auto` + `min-height: 0` +
+ * `overflow-y: auto`. C'est donc la ZONE CENTRALE qui défile, encadrée par deux
+ * barres toujours visibles et jamais recouvrantes.
  */
-describe("Mise en page — la coquille remplit la fenêtre", () => {
-  it("`#app-shell` fait la hauteur de la fenêtre en colonne flex (`dvh`)", async () => {
+describe("Mise en page — barres fixes et zone centrale défilante", () => {
+  it("`#app-shell` fait la hauteur FIXE de la fenêtre (`height`, pas `min-height`)", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
     const shell = declarationsFor(css, "#app-shell");
     expect(shell).toMatch(/display:\s*flex/);
     expect(shell).toMatch(/flex-direction:\s*column/);
     // `dvh` (et non `vh` seul : il ment sur mobile quand la barre d'URL bouge).
-    expect(shell).toMatch(/min-height:\s*100dvh/);
-    // `min-height` et non `height` : le contenu plus haut que l'écran doit
-    // pouvoir faire défiler la PAGE.
-    expect(shell).not.toMatch(/(^|;)\s*height:/);
+    expect(shell).toMatch(/height:\s*100dvh/);
+    // ⚠️ VERROU : `min-height` rendrait la coquille élastique — la page
+    // défilerait et le pied de page quitterait l'écran.
+    expect(shell).not.toMatch(/min-height/);
+    // Et rien ne doit pouvoir déborder de la coquille.
+    expect(shell).toMatch(/overflow:\s*hidden/);
   });
 
-  it("en-tête et pied de page gardent leur hauteur naturelle", async () => {
+  it("`html` et `body` sont bornés à la fenêtre et ne défilent pas", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
-    expect(declarationsFor(css, ".topbar")).toMatch(/flex:\s*0 0 auto/);
-    expect(declarationsFor(css, ".footer")).toMatch(/flex:\s*0 0 auto/);
+    const html = declarationsFor(css, "html");
+    expect(html).toMatch(/height:\s*100%/);
+    expect(html).toMatch(/overflow:\s*hidden/);
+    const body = declarationsFor(css, "body");
+    expect(body).toMatch(/height:\s*100%/);
+    expect(body).toMatch(/overflow:\s*hidden/);
+    // `min-height` sur `body` laisserait la page grandir (barre du bas dehors).
+    expect(body).not.toMatch(/min-height/);
   });
 
-  it("le contenu est élastique SANS pouvoir être comprimé sous sa hauteur", async () => {
+  it("en-tête et pied de page : hauteur naturelle, JAMAIS `fixed` ni `sticky`", async () => {
+    const css = (await request(env.app).get("/styles.css")).text;
+    for (const selector of [".topbar", ".footer"]) {
+      const decls = declarationsFor(css, selector);
+      expect(decls, selector).toMatch(/flex:\s*0 0 auto/);
+      // Une barre `fixed`/`sticky` passerait PAR-DESSUS le contenu.
+      expect(decls, selector).not.toMatch(/position:\s*(fixed|sticky)/);
+      expect(decls, selector).not.toMatch(/(^|;)\s*top:/);
+    }
+  });
+
+  it("`.content` est la SEULE zone défilante (`overflow-y: auto` + `min-height: 0`)", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
     const content = declarationsFor(css, ".content");
-    // `1 0 auto` = absorbe le surplus, ne rétrécit jamais (sinon : contenu rogné).
-    expect(content).toMatch(/flex:\s*1 0 auto/);
+    // `1 1 auto` = prend la hauteur restante ET peut rétrécir : sans le
+    // rétrécissement, le contenu déborderait sur le pied de page.
+    expect(content).toMatch(/flex:\s*1 1 auto/);
     expect(content).toMatch(/min-height:\s*0/);
+    expect(content).toMatch(/overflow-y:\s*auto/);
+    expect(content).toMatch(/overflow-x:\s*hidden/);
     expect(content).toMatch(/flex-direction:\s*column/);
+    // Aucune hauteur figée : la zone prend ce que les barres laissent.
     expect(content).not.toMatch(/(^|;)\s*height:\s*\d+px/);
   });
 
@@ -171,28 +197,36 @@ describe("Mise en page — la coquille remplit la fenêtre", () => {
     expect(declarationsFor(css, ".calls-table td")).toMatch(/height:\s*22px/);
   });
 
-  it("aucun `overflow: hidden` ne rogne le contenu de l'onglet", async () => {
+  it("aucun `overflow: hidden` ne rogne le CONTENU de l'onglet", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
-    for (const selector of ["#app-shell", ".content", "#panel-activity", ".dash", ".dash-block", ".calls-card"]) {
+    // La coquille, elle, EST en `overflow: hidden` (barres fixes) : ce sont les
+    // panneaux et les cartes qui ne doivent jamais rogner leur contenu.
+    for (const selector of ["#panel-activity", ".dash", ".dash-block", ".calls-card", ".content"]) {
       expect(declarationsFor(css, selector), selector).not.toMatch(/overflow(-y)?:\s*hidden/);
     }
+    // Contre-épreuve explicite du nouveau contrat.
+    expect(declarationsFor(css, "#app-shell")).toMatch(/overflow:\s*hidden/);
+    expect(declarationsFor(css, ".content")).toMatch(/overflow-y:\s*auto/);
   });
 });
 
 /**
- * Échelle d'interface au-delà du FullHD — TOUT grandit proportionnellement.
+ * Échelle d'interface au-delà du FullHD — ONGLET « ACTIVITÉ » SEULEMENT.
  *
  * Demande utilisateur : « j'aurais aimé que le texte soit zoomé aussi quand la
- * fenêtre est plus grande que du fullHD parce que ça devient difficile à lire ».
- * La mise en page remplissait déjà la fenêtre, mais la police restait à 15 px :
- * les boîtes s'aéraient au lieu de grossir.
+ * fenêtre est plus grande que du fullHD parce que ça devient difficile à lire »
+ * — puis restriction explicite : l'échelle ne vaut QUE pour l'onglet Activité,
+ * le reste de l'application doit rester à l'échelle 1.
  *
  * Choix verrouillés ici (mesurés au navigateur, cf. rapport) :
- *   – `zoom` sur la coquille (jamais `transform: scale()`, qui ne touche que le
- *     rendu et fausserait `getBoundingClientRect` / `scrollHeight`) ;
- *   – facteur = min(largeur/1920, hauteur/1080), PLANCHER 1 et PLAFOND 1.6 ;
- *   – `min-height` de la coquille divisé par le facteur (sinon, zoomée par k,
- *     elle mesurerait k × 100dvh et la PAGE défile : c'est le piège n°1) ;
+ *   – `zoom: var(--ui-scale)` sur `#panel-activity` UNIQUEMENT (jamais
+ *     `transform: scale()`, qui ne touche que le rendu et fausserait
+ *     `getBoundingClientRect` / `scrollHeight`) ;
+ *   – facteur = min(largeur/1920, hauteur/1080), PLANCHER 1 et PLAFOND 1.6,
+ *     calculé une seule fois sur `:root` ;
+ *   – hauteur du panneau zoomé divisée par le facteur
+ *     (`min-height: calc(100% / var(--ui-scale))`) : sans elle, le panneau
+ *     mesurerait k × la zone disponible et déborderait ;
  *   – tout est sous `@supports` : sans `zoom`, sans trigonométrie CSS ou sans
  *     `dvh`, le bloc est ignoré et l'affichage reste celui d'avant (échelle 1).
  */
@@ -213,7 +247,27 @@ function supportsBlocks(css: string): { guard: string; body: string }[] {
   return blocks;
 }
 
-describe("Mise en page — échelle d'interface au-delà du FullHD", () => {
+describe("Mise en page — échelle d'interface au-delà du FullHD (Activité seule)", () => {
+  /** Toutes les déclarations `zoom:` du CSS (blocs `@supports` compris). */
+  function zoomRules(css: string): { selectors: string[]; declarations: string }[] {
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    const bodies = [clean, ...supportsBlocks(css).map((b) => b.body)];
+    const rules: { selectors: string[]; declarations: string }[] = [];
+    for (const body of bodies) {
+      for (const m of body.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (/zoom:\s*[^;]+/.test(m[2])) {
+          const rule = { selectors: m[1].split(",").map((s) => s.trim()), declarations: m[2] };
+          // Le corps d'un `@supports` est scanné deux fois (CSS entier + bloc) :
+          // on ne garde qu'une occurrence par règle.
+          if (!rules.some((r) => r.selectors.join(",") === rule.selectors.join(",") && r.declarations === rule.declarations)) {
+            rules.push(rule);
+          }
+        }
+      }
+    }
+    return rules;
+  }
+
   it("le facteur est le min() des deux ratios, borné à [1 ; 1.6]", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
     const scaleBlock = supportsBlocks(css).find((b) => /--ui-scale:\s*clamp\(/.test(b.body));
@@ -230,29 +284,35 @@ describe("Mise en page — échelle d'interface au-delà du FullHD", () => {
     expect(declarationsFor(css, ":root")).toMatch(/--ui-scale:\s*1\s*;/);
   });
 
-  it("l'échelle passe par `zoom` sur la coquille, jamais par `transform: scale()`", async () => {
+  it("le `zoom` est sur `#panel-activity`, jamais sur la coquille ni en `transform: scale()`", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
-    const scaleBlock = supportsBlocks(css).find((b) => /#app-shell\s*\{/.test(b.body));
-    expect(scaleBlock, "bloc @supports portant #app-shell").toBeTruthy();
-    const shell = declarationsFor(scaleBlock!.body, "#app-shell");
-    expect(shell).toMatch(/zoom:\s*var\(--ui-scale\)/);
+    const scaleBlock = supportsBlocks(css).find((b) => /#panel-activity\s*\{/.test(b.body));
+    expect(scaleBlock, "bloc @supports portant #panel-activity").toBeTruthy();
+    const panel = declarationsFor(scaleBlock!.body, "#panel-activity");
+    expect(panel).toMatch(/zoom:\s*var\(--ui-scale\)/);
+    // ⚠️ VERROU : la coquille n'est plus zoomée (barre du haut, pied de page et
+    // autres onglets restent à l'échelle 1).
+    expect(declarationsFor(css, "#app-shell")).not.toMatch(/zoom:/);
+    expect(scaleBlock!.body).not.toMatch(/#app-shell\s*\{/);
     // Le CSS SANS ses commentaires : on ne cherche pas `transform: scale()`
     // dans la prose, seulement dans les déclarations réelles.
     const declarations = css.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(declarations).not.toMatch(/transform:\s*scale\(/);
   });
 
-  it("le `min-height: 100dvh` de la coquille est compensé par le facteur", async () => {
+  it("la hauteur du panneau zoomé est compensée par le facteur", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
-    const shell = declarationsFor(
-      supportsBlocks(css).find((b) => /#app-shell\s*\{/.test(b.body))!.body,
-      "#app-shell",
+    const panel = declarationsFor(
+      supportsBlocks(css).find((b) => /#panel-activity\s*\{/.test(b.body))!.body,
+      "#panel-activity",
     );
-    // Zoomée par k, la coquille mesurerait k × 100dvh sans cette division :
-    // la page défilerait alors qu'elle tient dans la fenêtre.
-    expect(shell).toMatch(/min-height:\s*calc\(100dvh\s*\/\s*var\(--ui-scale\)\)/);
-    // La hauteur de référence (`100dvh`, non compensée) reste la règle de base.
-    expect(declarationsFor(css, "#app-shell")).toMatch(/min-height:\s*100dvh/);
+    // Zoomé par k, le panneau mesurerait k × la zone disponible sans cette
+    // division. Mesuré à 2560×1346 : 1206,5 px rendus pour 1206,5 px de zone
+    // (facteur 1,2463 ; hauteur de mise en page 968 px × 1,2463).
+    expect(panel).toMatch(/min-height:\s*calc\(100%\s*\/\s*var\(--ui-scale\)\)/);
+    // `min-height` et non `height` : au-delà de la zone disponible, c'est
+    // `.content` qui défile — le panneau n'est jamais rogné.
+    expect(panel).not.toMatch(/(^|;)\s*height:\s*calc/);
   });
 
   it("dégradation : le zoom est sous `@supports` (zoom + dvh), donc inerte ailleurs", async () => {
@@ -261,9 +321,9 @@ describe("Mise en page — échelle d'interface au-delà du FullHD", () => {
     expect(scaleBlock!.guard).toMatch(/zoom:/);
     expect(scaleBlock!.guard).toMatch(/100dvh/);
     // Le calcul (`clamp`) et son application (`zoom`) vivent dans le MÊME bloc :
-    // une compensation appliquée sans le zoom (ou l'inverse) viderait la coquille.
+    // une compensation appliquée sans le zoom (ou l'inverse) déformerait le panneau.
     expect(scaleBlock!.body).toMatch(/zoom:\s*var\(--ui-scale\)/);
-    expect(scaleBlock!.body).toMatch(/min-height:\s*calc\(100dvh\s*\/\s*var\(--ui-scale\)\)/);
+    expect(scaleBlock!.body).toMatch(/min-height:\s*calc\(100%\s*\/\s*var\(--ui-scale\)\)/);
   });
 
   it("garde-fou : l'échelle n'introduit aucun `overflow` rognant", async () => {
@@ -276,21 +336,19 @@ describe("Mise en page — échelle d'interface au-delà du FullHD", () => {
     }
   });
 
-  it("modales et écran de connexion suivent la même échelle (compensée)", async () => {
+  it("modales et écran de connexion restent à l'échelle 1 (aucun zoom)", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
-    const blocks = supportsBlocks(css);
-    const overlay = blocks.find((b) => /\.holaf-modal-overlay\s*\{/.test(b.body));
-    expect(overlay, "bloc @supports de la modale").toBeTruthy();
-    // Selecteurs plus spécifiques que vendor/holaf/holaf-modal.css (chargé après).
-    const overlayBody = declarationsFor(overlay!.body, "body > .holaf-modal-overlay");
-    expect(overlayBody).toMatch(/zoom:\s*var\(--ui-scale\)/);
-    expect(overlayBody).toMatch(/width:\s*calc\(100vw\s*\/\s*var\(--ui-scale\)\)/);
-    expect(overlayBody).toMatch(/height:\s*calc\(100dvh\s*\/\s*var\(--ui-scale\)\)/);
-
-    const login = declarationsFor(css, ".login-screen");
-    // La règle de base garde 100vh ; la version zoomée est compensée…
-    expect(blocks.some((b) => /min-height:\s*calc\(100vh\s*\/\s*var\(--ui-scale\)\)/.test(b.body))).toBe(true);
-    // …et le `.login-screen { min-height: 100vh }` de base est toujours là.
-    expect(login).toMatch(/min-height:\s*100vh/);
+    // Une SEULE règle porte `zoom:` dans tout le fichier : le panneau Activité.
+    const rules = zoomRules(css);
+    expect(rules.length, "nombre de règles avec zoom").toBe(1);
+    expect(rules[0].selectors).toEqual(["#panel-activity"]);
+    expect(rules[0].declarations).toMatch(/zoom:\s*var\(--ui-scale\)/);
+    // Ni la connexion, ni les overlays de modale, ni la coquille.
+    expect(declarationsFor(css, ".login-screen")).not.toMatch(/zoom:/);
+    for (const block of supportsBlocks(css)) {
+      expect(block.body).not.toMatch(/\.holaf-modal-overlay[^{]*\{[^{}]*zoom:/);
+      expect(block.body).not.toMatch(/\.holaf-modal-root[^{]*\{[^{}]*zoom:/);
+      expect(block.body).not.toMatch(/\.login-screen[^{]*\{[^{}]*zoom:/);
+    }
   });
 });
