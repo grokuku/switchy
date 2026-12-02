@@ -122,6 +122,75 @@ Corps de `POST` : `{ "settings": { "SWITCHY_CONCURRENCY": "5", "SWITCHY_API_KEY"
 Les clés sont hachées (**scrypt**, sel par clé) dans
 `$SWITCHY_DATA_DIR/switchy-keys.json` (0600).
 
+## Tableau de bord — `/api/dashboard`
+
+| Méthode | Chemin | Effet |
+| --- | --- | --- |
+| `GET` | `/api/dashboard?window=24h\|7d\|30d\|90d` | Tout l'onglet « Activité » en **une seule** réponse |
+
+`window` est un paramètre d'**affichage** : absent, vide ou inconnu → `24h`
+(jamais de `400`). La fenêtre pilote les agrégats ET les séries ; les blocs
+`live` (« en ce moment ») et `recent` (« les plus récents ») y sont
+**indépendants**.
+
+### Champs
+
+| Champ | Sens |
+| --- | --- |
+| `generatedAt` | instant du calcul (ISO) |
+| `window` | fenêtre **normalisée** (`24h` \| `7d` \| `30d` \| `90d`) |
+| `windowHours` | durée de la fenêtre en heures (24 / 168 / 720 / 2160) |
+| `live` | concurrence par fournisseur à l'instant du calcul |
+| `activity` | appels logiques, réussite, replis, latence de la fenêtre |
+| `tokens` | tokens `total` / `byService` / `byProvider` de la fenêtre |
+| `byKey` | statistiques par **nom** de clé (+ appels en vol) |
+| `recent` | dernières tentatives (≤ 12, indépendant de la fenêtre) |
+| `series` | séries temporelles des graphiques (voir ci-dessous) |
+| `coverage` | couverture réelle du journal sur la fenêtre |
+
+### `series` — barème de granularité
+
+| Fenêtre | Pas | Points |
+| --- | --- | --- |
+| `24h` | 1 h | 24 |
+| `7d` | 1 h | **168** |
+| `30d` | 1 jour | 30 |
+| `90d` | 1 jour | 90 |
+
+```jsonc
+"series": {
+  "calls":   { "labels": ["14h", …], "buckets": [ { "ok": 3, "aborted": 0, "error": 1 }, … ] },
+  "tokens":  { "labels": ["14h", …], "buckets": [ { "prompt": 120, "completion": 40 }, … ] },
+  "latency": { "labels": ["14h", …], "buckets": [ { "avgMs": 820, "maxMs": 1900, "samples": 4 }, … ] },
+  "byKey":   [ { "key": "session", "calls": 42, "share": 0.62 }, … ]
+}
+```
+
+- **Seaux de longueur FIXE**, couvrant exactement `[now − durée, now]` — les
+  trois premières séries partagent les **mêmes bornes**. Les créneaux vides sont
+  présents (c'est ce qui permet de dessiner un trou).
+- **`labels` produits côté serveur** (heure locale du serveur) : `14h` (24 h),
+  `12/03 14h` (7 j), `12/03` (30 j / 90 j). Aucune conversion de fuseau côté client.
+- ⚠️ **`null` ≠ `0`** : un créneau sans donnée vaut `null` pour `tokens` et
+  `latency` (aucune mesure ≠ mesure nulle) ; pour `calls`, un créneau sans appel
+  est un **zéro légitime** `{ok:0, aborted:0, error:0}`. Les tentatives
+  `skipped` (jamais exécutées) ne sont comptées dans aucun des trois compteurs.
+- `byKey[].share` = `calls / appels de la fenêtre` (`0` si aucun appel, jamais
+  `NaN`).
+
+### `coverage` — garde-fou anti-mensonge
+
+```jsonc
+"coverage": { "from": "2026-12-01T09:00:00.000Z", "to": "2026-12-02T09:00:00.000Z", "complete": true, "reason": null }
+```
+
+`from` = plus ancienne donnée réellement disponible dans la fenêtre (ou la borne
+basse si le journal est plus ancien) ; `to` = instant du calcul.
+`complete: false` signale que le journal ne remonte **pas** jusqu'à la borne
+basse (`reason: "retention"`, ou `"no-data"` si le journal est vide) :
+une fenêtre de 90 j sur un journal de 7 j ne doit **jamais** s'afficher comme
+« 83 jours sans appel » — l'interface annonce « données depuis le … ».
+
 ## Journal d'appels — `/api/calls`
 
 | Méthode | Chemin | Effet |

@@ -33,6 +33,7 @@ describe("vendor holaf — briques servies", () => {
     ["holaf-modal.js", "HolafModal"],
     ["holaf-toast.js", "HolafToast"],
     ["holaf-fetch.js", "HolafFetch"],
+    ["holaf-charts.js", "HolafCharts"],
   ];
 
   for (const [file, globalName] of jsBricks) {
@@ -58,7 +59,29 @@ describe("vendor holaf — briques servies", () => {
     expect(res.text).toContain("--ht-bg");
   });
 
-  it("GET /vendor/holaf/holaf-manifest.json → 200 (5 briques aux versions pinnées)", async () => {
+  it("GET /vendor/holaf/holaf-charts.css → 200 text/css (styles .holaf-chart*)", async () => {
+    const res = await request(env.app).get("/vendor/holaf/holaf-charts.css");
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/^text\/css\b/);
+    expect(res.text).toContain(".holaf-chart {");
+    expect(res.text).toContain(".holaf-chart__caption");
+  });
+
+  it("holaf-charts.js : 4 constructeurs exportés et version 0.1.0 (surface réellement utilisable)", async () => {
+    const { HolafCharts } = (await import(
+      "../public/vendor/holaf/holaf-charts.js"
+    )) as { HolafCharts: Record<string, unknown> };
+    expect(HolafCharts.version).toBe("0.1.0");
+    for (const name of ["barsStacked", "stackedArea", "lines", "hbars"]) {
+      expect(typeof HolafCharts[name]).toBe("function");
+    }
+    // Mode « CSS externe » : getCss() alimente le fichier servi ci-dessus.
+    expect(typeof HolafCharts.getCss).toBe("function");
+    expect(typeof HolafCharts.configure).toBe("function");
+    expect(String((HolafCharts.getCss as () => string)())).toContain(".holaf-chart {");
+  });
+
+  it("GET /vendor/holaf/holaf-manifest.json → 200 (6 briques aux versions pinnées)", async () => {
     const res = await request(env.app).get("/vendor/holaf/holaf-manifest.json");
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toMatch(/application\/json/);
@@ -68,6 +91,7 @@ describe("vendor holaf — briques servies", () => {
       modal: "0.7.0",
       toast: "0.8.0",
       fetch: "0.2.0",
+      charts: "0.1.0",
     });
   });
 });
@@ -77,6 +101,7 @@ describe("vendor holaf — manifeste & empreintes pinnées", () => {
     const res = await request(env.app).get("/vendor/holaf/holaf-checksums.json");
     expect(res.status).toBe(200);
     expect(Object.keys(res.body.bricks).sort()).toEqual([
+      "charts",
       "fetch",
       "icons",
       "modal",
@@ -102,19 +127,28 @@ describe("vendor holaf — manifeste & empreintes pinnées", () => {
       cwd: repoRoot,
     });
     expect(stdout).toContain("OK —");
-    expect(stdout).toContain("5 briques épinglées");
+    expect(stdout).toContain("6 briques épinglées");
   }, 20000);
 
   it("les CSS extraits sont régénérables depuis les briques vendorisées", async () => {
     const checksums = JSON.parse(
       await readFile(new URL("../public/vendor/holaf/holaf-checksums.json", import.meta.url), "utf8"),
     );
-    expect(Object.keys(checksums.bricks)).toHaveLength(5);
+    expect(Object.keys(checksums.bricks)).toHaveLength(6);
     for (const file of ["holaf-modal.css", "holaf-toast.css"]) {
       const css = await readFile(new URL(`../public/vendor/holaf/${file}`, import.meta.url), "utf8");
       expect(css.length).toBeGreaterThan(1000);
       expect(css).not.toContain("<style");
     }
+    // charts : CSS volontairement minimal (le tracé porte ses couleurs en
+    // attributs de présentation) — on vérifie le SCOPAGE, pas un volume.
+    const chartsCss = await readFile(
+      new URL("../public/vendor/holaf/holaf-charts.css", import.meta.url),
+      "utf8",
+    );
+    expect(chartsCss).toContain(".holaf-chart {");
+    expect(chartsCss).not.toContain("<style");
+    expect(chartsCss).not.toContain("@layer");
   });
 });
 
@@ -132,11 +166,12 @@ describe("vendor holaf — branchement de la page", () => {
     expect(head).toContain("switchy.theme");
     expect(head).toContain('href="vendor/holaf/holaf-modal.css"');
     expect(head).toContain('href="vendor/holaf/holaf-toast.css"');
+    expect(head).toContain('href="vendor/holaf/holaf-charts.css"');
     expect(head.indexOf('src="vendor/holaf/holaf-tokens.js"')).toBeLessThan(
       head.indexOf("switchy.theme"),
     );
 
-    // Fin de <body> : icons → modal → toast → fetch → app.js (ordre garanti).
+    // Fin de <body> : icons → modal → toast → fetch → charts → app.js (ordre garanti).
     // Modules : les briques « dual » exportent en ESM, hors de portée d'un
     // <script> classique (leur `export` top-level y lèverait une SyntaxError).
     const scriptTag = (file: string) => `type="module" src="vendor/holaf/${file}"`;
@@ -144,6 +179,7 @@ describe("vendor holaf — branchement de la page", () => {
     expect(body).toContain(scriptTag("holaf-modal.js"));
     expect(body).toContain(scriptTag("holaf-toast.js"));
     expect(body).toContain(scriptTag("holaf-fetch.js"));
+    expect(body).toContain(scriptTag("holaf-charts.js"));
     expect(body).toContain('type="module" src="app.js"');
     expect(body.indexOf(scriptTag("holaf-icons.js"))).toBeLessThan(
       body.indexOf(scriptTag("holaf-modal.js")),
@@ -155,6 +191,9 @@ describe("vendor holaf — branchement de la page", () => {
       body.indexOf(scriptTag("holaf-fetch.js")),
     );
     expect(body.indexOf(scriptTag("holaf-fetch.js"))).toBeLessThan(
+      body.indexOf(scriptTag("holaf-charts.js")),
+    );
+    expect(body.indexOf(scriptTag("holaf-charts.js"))).toBeLessThan(
       body.indexOf('type="module" src="app.js"'),
     );
   });

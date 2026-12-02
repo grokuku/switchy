@@ -647,6 +647,60 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 }
 #panel-activity .toolbar-status { font-size: 9.5px; }
 
+/* ── Sélecteur de durée (contrôle segmenté) ────────────────────────────
+   Vrais `<button>` groupés : état actif porté par `aria-pressed` côté DOM et
+   `is-active` côté style. Le focus clavier utilise l'anneau global
+   (`:focus-visible`), qui n'est jamais supprimé. */
+.period-group {
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+  border: 1px solid var(--switchy-line);
+  border-radius: var(--switchy-radius-md);
+  background: color-mix(in srgb, var(--switchy-bg-elev) 55%, transparent);
+  overflow: hidden;
+}
+
+.period-btn {
+  /* Aucune hauteur figée : le bouton prend celle de la barre d'actions. */
+  padding: 4px 9px;
+  border: 0;
+  border-right: 1px solid var(--switchy-line);
+  background: transparent;
+  color: var(--switchy-text-muted);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.period-btn:last-child { border-right: 0; }
+
+.period-btn:hover { color: var(--switchy-text); }
+
+.period-btn.is-active {
+  background: var(--switchy-accent-soft);
+  color: var(--switchy-accent);
+  box-shadow: inset 0 -2px 0 var(--switchy-accent);
+}
+
+/* ── Bandeau de couverture du journal ──────────────────────────────────
+   Discret : il informe, il n'alarme pas. Masqué quand la période est
+   entièrement couverte (`coverage.complete`). */
+.dash-coverage {
+  margin: 0 0 7px;
+  padding: 4px 9px;
+  border: 1px solid color-mix(in srgb, var(--switchy-warn) 38%, var(--switchy-line));
+  border-radius: var(--switchy-radius-sm);
+  background: color-mix(in srgb, var(--switchy-warn) 10%, transparent);
+  color: var(--switchy-text-muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
 .dash {
   /* Colonne flex : le bandeau de KPI garde sa hauteur NATURELLE, puis la
      rangée des trois cartes et la carte « Derniers appels » se partagent la
@@ -666,6 +720,13 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
 .dash > .kpi-grid {
   flex: 0 0 auto;
+}
+
+/* Rangée des quatre graphiques : hauteur NATURELLE (elle ne s'étire pas) —
+   c'est ce qui laisse les cartes de la rangée suivante absorber le surplus. */
+.dash > .dash-row--charts {
+  flex: 0 0 auto;
+  min-height: 0;
 }
 
 .dash > .dash-row--top {
@@ -688,6 +749,97 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 .dash-row--top {
   grid-template-columns: 1.05fr 1.12fr 1.35fr;
 }
+
+/* Quatre graphiques côte à côte sur la largeur de référence (1920 px CSS, la
+   même que 2560×1440 après zoom) ; deux puis une colonne en dessous. */
+.dash-row--charts {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+/* ── Cartes de graphique ─────────────────────────────────────────────── */
+.chart-card {
+  /* Aucune hauteur en pixels : le corps grandit avec l'en-tête et le SVG. */
+  overflow: hidden;
+}
+
+/* En-tête de carte de graphique : le titre tient sur UNE ligne (tronqué au
+   besoin) et la légende passe à la ligne plutôt que de comprimer le titre. */
+.chart-card > .card-h {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+
+.chart-card .dash-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chart-card .chart-body {
+  padding: 4px 7px 2px;
+  gap: 0;
+  /* Le SVG de la brique porte sa propre échelle (`viewBox` + `height:auto`) :
+     il n'a pas besoin d'être étiré, seulement d'être à la largeur de la carte. */
+  align-content: start;
+}
+
+.chart-host {
+  min-width: 0;
+  min-height: 0;
+}
+
+.chart-host[hidden] { display: none; }
+
+.chart-empty {
+  margin: 0;
+  padding: 10px 4px;
+  text-align: center;
+  font-size: 10px;
+}
+
+.chart-period {
+  font-weight: 800;
+  color: var(--switchy-text);
+}
+
+/* Légende composée par l'hôte (la brique n'en dessine pas). */
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 9px;
+  color: var(--switchy-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.chart-legend__swatch {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 2px;
+  /* `--swatch` est posée par l'hôte avec `HolafCharts.toneColor()` (même
+     chaîne de repli que la brique) ; la classe fournit le repli si les styles
+     en ligne sont bloqués. */
+  background: var(--swatch, var(--switchy-text-muted));
+}
+
+.chart-legend__swatch--ok { --swatch: var(--switchy-ok); }
+.chart-legend__swatch--warn { --swatch: var(--switchy-warn); }
+.chart-legend__swatch--danger { --swatch: var(--switchy-danger); }
+.chart-legend__swatch--accent { --swatch: var(--switchy-accent); }
 
 .dash-block {
   /* Colonne flex : en-tête en haut, corps élastique, note de bas de carte en
@@ -2644,6 +2796,9 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
   .dash-row--top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tokens-card { grid-column: 1 / -1; }
+  /* Deux graphiques par ligne : à cette largeur un graphique garde ses axes
+     lisibles (le SVG est fluide, il rétrécit AVEC sa carte). */
+  .dash-row--charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tokens-card .token-summary {
     display: grid;
     grid-template-columns: 30% 70%;
@@ -2660,6 +2815,7 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   .kpi:nth-last-child(-n+2) { border-bottom: 0; }
 
   .dash-row--top { grid-template-columns: minmax(0, 1fr); }
+  .dash-row--charts { grid-template-columns: minmax(0, 1fr); }
   .tokens-card { grid-column: auto; }
   .tokens-card .token-summary { display: block; }
   .tokens-card .token-total { padding: 4px 0 5px; }

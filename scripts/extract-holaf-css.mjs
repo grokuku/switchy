@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Switchy — régénère les CSS EXTRAITS des briques modal et toast.
+ * Switchy — régénère les CSS EXTRAITS des briques modal, toast et charts.
  *
- * Les briques holaf-modal / holaf-toast savent produire leur feuille complète
- * via `getCss()` (mode « CSS externe »). Switchy les sert en FICHIERS STATIQUES
- * (`style-src 'self'` strict) et désactive l'injection JS au runtime avec
- * `configure({ injectStyles: false })` (voir public/app.js).
+ * Les briques holaf-modal / holaf-toast / holaf-charts savent produire leur
+ * feuille complète via `getCss()` (mode « CSS externe »). Switchy les sert en
+ * FICHIERS STATIQUES (`style-src 'self'` strict) et désactive l'injection JS au
+ * runtime avec `configure({ injectStyles: false })` (voir public/app.js).
  *
- * ⚠️ À RELANCER après chaque install/upgrade des briques modal/toast :
+ * ⚠️ À RELANCER après chaque install/upgrade des briques modal/toast/charts :
  *     node scripts/extract-holaf-css.mjs
  * (`check-holaf-vendor.mjs` échoue si un CSS committé n'est plus régénérable.)
  *

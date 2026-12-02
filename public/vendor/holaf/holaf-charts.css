@@ -1,0 +1,14 @@
+
+.holaf-chart {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+    overflow: visible;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.holaf-chart__label,
+.holaf-chart__value,
+.holaf-chart__caption {
+    font-family: inherit;
+}

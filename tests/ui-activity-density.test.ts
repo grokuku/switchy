@@ -51,14 +51,16 @@ describe("Activité — bandeau et grille denses", () => {
   it("expose les huit KPI du bandeau, dont tokens et concurrence", () => {
     const body = bodyOf("renderSummaryBlock");
     expect((body.match(/dashboardStat\(/g) ?? [])).toHaveLength(8);
+    // Les libellés à période sont DYNAMIQUES (sélecteur de durée) ; ceux qui
+    // n'en portent pas restent littéraux.
+    expect(body).toContain("`Appels · ${periodLabel()}`");
+    expect(body).toContain("`Tokens · ${periodLabel()}`");
     for (const label of [
-      "Appels · 24 h",
       "Réussite",
       "Replis",
       "Sautés charge",
       "Affinité cache",
       "Latence moy. / max",
-      "Tokens · 24 h",
       "En cours / attente",
     ]) {
       expect(body, label).toContain(`"${label}"`);
@@ -66,12 +68,20 @@ describe("Activité — bandeau et grille denses", () => {
     expect(declarationsFor(".kpi-grid")).toMatch(/grid-template-columns:\s*repeat\(8,\s*minmax\(0,\s*1fr\)\)/);
   });
 
-  it("place En ce moment, 24 h + clés et Tokens dans les trois colonnes", () => {
+  it("place les graphiques entre les KPI et les trois colonnes", () => {
     const body = bodyOf("renderDashboard");
     expect(body).toContain('class: "dash-row dash-row--top"');
-    expect(body).toMatch(/row\.append\(liveHost\);[\s\S]*row\.append\(keyHost\);[\s\S]*row\.append\(renderTokensBlock/);
+    expect(body).toMatch(/row\.append\(liveHost\);([\s\S]*)row\.append\(keyHost\);([\s\S]*)row\.append\(renderTokensBlock/);
     expect(bodyOf("renderKeyBlock")).toContain('class: "stats-grid"');
     expect(declarationsFor(".dash-row--top")).toMatch(/grid-template-columns:\s*1\.05fr\s+1\.12fr\s+1\.35fr/);
+
+    // Rangée dédiée `.dash-row--charts`, insérée AVANT les trois colonnes et
+    // composée de quatre cartes de graphique.
+    // Ordre d'insertion : bandeau KPI → graphiques → trois colonnes → appels.
+    const order = /const blocks = \[([^\]]*)\]/.exec(body)?.[1] ?? "";
+    expect(order.replace(/\s/g, "")).toBe("summaryHost,chartsHost,row,recentHost");
+    expect(body).toContain("host.replaceChildren(...blocks)");
+    expect(bodyOf("buildChartsRow")).toContain('class: "dash-row dash-row--charts"');
   });
 
   it("borne le tableau à douze appels et conserve sa densité de 22 px", () => {

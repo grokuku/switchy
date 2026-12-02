@@ -35,7 +35,7 @@ export const MANIFEST_FILE = join(VENDOR_DIR, "holaf-manifest.json");
 export const CHECKSUMS_FILE = join(VENDOR_DIR, "holaf-checksums.json");
 
 /** Briques holaf-lib consommées par Switchy (le manifeste local les suit). */
-export const PINNED_BRICKS = ["tokens", "icons", "modal", "toast", "fetch"];
+export const PINNED_BRICKS = ["tokens", "icons", "modal", "toast", "fetch", "charts"];
 
 /** Convention du CLI holaf : fichier vendorisé = holaf-<brique>.js. */
 export function brickFile(brick) {
@@ -43,14 +43,15 @@ export function brickFile(brick) {
 }
 
 /**
- * CSS EXTRAITS (mode « CSS externe » des briques modal/toast) : nom de la
- * brique → fichier committé + nom de l'export ESM portant getCss().
+ * CSS EXTRAITS (mode « CSS externe » des briques modal/toast/charts) : nom de
+ * la brique → fichier committé + nom de l'export ESM portant getCss().
  * Les fichiers CSS sont SERVIS statiquement (CSP style-src 'self'), d'où
  * `configure({ injectStyles: false })` côté page.
  */
 export const EXTRACTED_CSS = {
   modal: { file: "holaf-modal.css", export: "HolafModal" },
   toast: { file: "holaf-toast.css", export: "HolafToast" },
+  charts: { file: "holaf-charts.css", export: "HolafCharts" },
 };
 
 /** Empreinte SHA-256 (hex), avec fins de ligne LF comme dans le dépôt. */

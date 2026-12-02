@@ -13,9 +13,9 @@
  *      CLI) correspondent aux versions épinglées ;
  *   3. aucune brique du manifeste n'est laissée hors des pins, et aucun .js
  *      inconnu ne traîne dans le dossier vendor ;
- *   4. les CSS extraits (holaf-modal.css / holaf-toast.css) sont EXACTEMENT
- *      régénérables depuis les .js vendorisés (getCss()) — détecte un upgrade
- *      de brique sans ré-extraction.
+ *   4. les CSS extraits (holaf-modal.css / holaf-toast.css / holaf-charts.css)
+ *      sont EXACTEMENT régénérables depuis les .js vendorisés (getCss()) —
+ *      détecte un upgrade de brique sans ré-extraction.
  *
  * Sortie : une ligne ✓ par contrôle ; ✗ + code de sortie 1 à la moindre dérive.
  */

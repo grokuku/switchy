@@ -52,6 +52,7 @@ import {
   const modal = window.HolafModal || null;
   const toast = window.HolafToast || null;
   const http = window.HolafFetch || null;
+  const charts = window.HolafCharts || null;
 
   // ── Onglets ──────────────────────────────────────────────────────────────
 
@@ -129,6 +130,13 @@ import {
   }
   if (toast && typeof toast.configure === "function") {
     toast.configure({ injectStyles: false });
+  }
+  if (charts && typeof charts.configure === "function") {
+    // Le CSS de la brique est DÉJÀ servi par
+    // `<link href="vendor/holaf/holaf-charts.css">` : sans ce réglage la brique
+    // injecterait un <style> en doublon (et un futur CSP `style-src 'self'`
+    // le bloquerait).
+    charts.configure({ injectStyles: false });
   }
 
   /** Découpe « famille-mode » (le mode est le DERNIER segment). */
@@ -2739,20 +2747,106 @@ import {
   //
   //   DIRECT (WebSocket `/ws/activity`)          | AGRÉGATS (GET /api/dashboard)
   //   ------------------------------------------+-------------------------------
-  //   places occupées / en attente / plafond   | 24 h : appels, réussite, replis,
-  //   par fournisseur                          | latence, sauts pour charge, affinité
-  //   appels en vol par clé                    | tokens par service / fournisseur
+  //   places occupées / en attente / plafond   | période choisie : appels, réussite,
+  //   par fournisseur                          | replis, latence, sauts pour charge,
+  //   appels en vol par clé                    | affinité, tokens, séries temporelles
   //   chaque tentative terminée (ligne)        | « Par clé » (volumétrie, tokens)
   //
   // Le direct arrive en poussée serveur (frames `snapshot` / `live` / `call`) ;
   // les agrégats, eux, ne sont JAMAIS recalculés à chaque événement : une
-  // requête toutes les ~30 s (et au retour sur l'onglet). Recalculer 24 h de
-  // journal à chaque token serait absurde.
+  // requête toutes les ~30 s (et au retour sur l'onglet). Recalculer la période
+  // entière du journal à chaque token serait absurde — les GRAPHIQUES suivent
+  // donc cette cadence lente, JAMAIS les frames `call`.
   //
   // Le re-rendu est local : seuls les blocs DIRECT (« En ce moment », la colonne
   // « en cours » de « Par clé », « Derniers appels ») sont repeints — les blocs
-  // 24 h et Tokens gardent leur DOM jusqu'à la requête suivante.
+  // agrégés et les graphiques gardent leur DOM jusqu'à la requête suivante.
   // ════════════════════════════════════════════════════════════════════════
+
+  /**
+   * FENÊTRES proposées par le sélecteur de durée — SOURCE UNIQUE des libellés.
+   *
+   * Les clés `id` sont celles de l'API (`/api/dashboard?window=…`), les `label`
+   * exactement ce que l'interface écrit à l'écran. ⚠️ AUCUN autre endroit du
+   * fichier ne doit écrire « 24 h » : tout libellé de période passe par
+   * `periodLabel()` (sinon les blocs divergent au premier ajout de durée).
+   */
+  const DASHBOARD_WINDOWS = [
+    { id: "24h", label: "24 h" },
+    { id: "7d", label: "7 j" },
+    { id: "30d", label: "30 j" },
+    { id: "90d", label: "90 j" },
+  ];
+  const DASHBOARD_DEFAULT_WINDOW = "24h";
+
+  /** Fenêtre courante : elle commande l'URL de la requête ET tous les libellés. */
+  let dashboardWindow = DASHBOARD_DEFAULT_WINDOW;
+
+  /**
+   * Libellé COURT de la période (fonction UNIQUE : « 24 h » → « 7 j » …).
+   * Argument facultatif pour libeller une réponse dont la fenêtre est connue
+   * (une requête périmée ne doit pas être étiquetée avec la fenêtre courante).
+   */
+  function periodLabel(windowId) {
+    const wanted = windowId === undefined ? dashboardWindow : windowId;
+    const found = DASHBOARD_WINDOWS.find((win) => win.id === wanted);
+    return (found || DASHBOARD_WINDOWS[0]).label;
+  }
+
+  /** « 12/03/2026 » — date locale lisible (aucune heure, aucun fuseau affiché). */
+  function formatDate(iso) {
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString("fr-FR");
+  }
+
+  /**
+   * Sélecteur de durée : un VRAI groupe de boutons (`role="group"` côté HTML,
+   * `<button aria-pressed>` ici — jamais des `<div>` cliquables). Construit une
+   * seule fois depuis `DASHBOARD_WINDOWS`, puis SYNCHRONISÉ en place : remplacer
+   * les boutons à chaque clic ferait perdre le focus clavier.
+   */
+  function renderPeriodSelector() {
+    const host = $("activity-period");
+    if (!host) return;
+    host.replaceChildren(
+      ...DASHBOARD_WINDOWS.map((win) =>
+        h("button", {
+          class: "period-btn" + (win.id === dashboardWindow ? " is-active" : ""),
+          text: win.label,
+          attrs: {
+            type: "button",
+            "data-window": win.id,
+            "aria-pressed": win.id === dashboardWindow ? "true" : "false",
+            title: `Agrégats sur ${win.label}`,
+          },
+          on: { click: () => selectDashboardWindow(win.id) },
+        }),
+      ),
+    );
+  }
+
+  /** Reflète la fenêtre courante dans le sélecteur SANS recréer les boutons. */
+  function syncPeriodSelector() {
+    const host = $("activity-period");
+    if (!host) return;
+    for (const button of host.querySelectorAll("[data-window]")) {
+      const active = button.dataset.window === dashboardWindow;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  /**
+   * Change la fenêtre affichée : sélecteur, puis RECHARGEMENT des agrégats.
+   * Le poll de 30 s relit `dashboardWindow` : il CONSERVE la fenêtre choisie.
+   */
+  function selectDashboardWindow(windowId) {
+    if (!DASHBOARD_WINDOWS.some((win) => win.id === windowId)) return;
+    if (windowId === dashboardWindow) return;
+    dashboardWindow = windowId;
+    syncPeriodSelector();
+    loadDashboard({ force: true });
+  }
 
   /** Cadence des AGRÉGATS (ms) — le DIRECT, lui, est poussé par le serveur. */
   const AGGREGATES_REFRESH_MS = 30000;
@@ -2762,6 +2856,8 @@ import {
 
   let dashboardTimer = null;
   let dashboardLoading = false;
+  /** Numéro de la dernière requête d'agrégats LANCÉE (réponses périmées ignorées). */
+  let dashboardRequest = 0;
 
   /** Dernière réponse `/api/dashboard` (source des agrégats affichés). */
   let lastDashboard = null;
@@ -2997,7 +3093,7 @@ import {
     return block;
   }
 
-  /** Huit KPI en bandeau : agrégats 24 h, tokens et concurrence directe. */
+  /** Huit KPI en bandeau : agrégats de la période, tokens et concurrence directe. */
   function renderSummaryBlock(activity, tokens, live) {
     activity = activity || {};
     const grid = h("section", { class: "kpi-grid", attrs: { "aria-label": "Indicateurs synthétiques" } });
@@ -3007,7 +3103,7 @@ import {
     const active = Number(live && live.active) || 0;
     const queued = Number(live && live.queued) || 0;
 
-    grid.append(dashboardStat("Appels · 24 h", formatCompact(activity.calls)));
+    grid.append(dashboardStat(`Appels · ${periodLabel()}`, formatCompact(activity.calls)));
     grid.append(dashboardStat("Réussite", formatPercent(activity.successRate), { valueClass: "good" }));
     grid.append(dashboardStat("Replis", formatCompact(activity.fallbacks), { alert: fallbacks > 0, valueClass: "accent-text" }));
     grid.append(dashboardStat("Sautés charge", formatCompact(activity.loadFallbacks), { alert: loadFallbacks > 0 }));
@@ -3022,14 +3118,14 @@ import {
         `${formatDuration(latency.avgMs)} / ${formatDuration(latency.maxMs)}`,
       ),
     );
-    grid.append(dashboardStat("Tokens · 24 h", formatTokens(totalTokenCount(tokens && tokens.total))));
+    grid.append(dashboardStat(`Tokens · ${periodLabel()}`, formatTokens(totalTokenCount(tokens && tokens.total))));
     grid.append(
       dashboardStat("En cours / attente", `${active} / ${queued}`, { valueClass: "kpi-live-value" }),
     );
     return grid;
   }
 
-  /** Statistique compacte de la carte « 24 h » (distincte des tuiles KPI). */
+  /** Statistique compacte de la carte de période (distincte des tuiles KPI). */
   function activityStat(label, value, valueClass) {
     const row = h("div", { class: "stat" });
     row.append(h("span", { text: label }));
@@ -3086,13 +3182,13 @@ import {
     return wrap;
   }
 
-  /** Bloc — « Tokens · 24 h » : total, répartition, services et fournisseurs. */
+  /** Bloc Tokens : total, répartition, services et fournisseurs. */
   function renderTokensBlock(tokens) {
     tokens = tokens || {};
     const block = h("section", { class: "dash-block card tokens-card" });
 
     const head = h("div", { class: "card-h" });
-    head.append(h("h3", { class: "dash-title", text: "Tokens · 24 h" }));
+    head.append(h("h3", { class: "dash-title", text: `Tokens · ${periodLabel()}` }));
     head.append(h("span", { class: "card-h-meta", text: "entrée / sortie / réflexion" }));
     block.append(head);
 
@@ -3100,7 +3196,7 @@ import {
     const totals = tokens.total || { prompt: null, completion: null, reasoning: null };
     body.append(tokensSplit(totals));
 
-    const table = h("table", { class: "token-table", attrs: { "aria-label": "Tokens sur 24 heures" } });
+    const table = h("table", { class: "token-table", attrs: { "aria-label": `Tokens sur ${periodLabel()}` } });
     const headRow = h("tr");
     for (const label of ["Service / fournisseur", "Total", "Entrée", "Sortie", "Réfl."]) {
       headRow.append(h("th", { text: label }));
@@ -3128,7 +3224,7 @@ import {
     return block;
   }
 
-  /** Carte centrale : synthèse 24 h puis lignes compactes par NOM de clé. */
+  /** Carte centrale : synthèse de la période puis lignes compactes par NOM de clé. */
   function renderKeyBlock(byKey, activity) {
     const block = h("section", { class: "dash-block card activity-key-card" });
     const rows = Array.isArray(byKey) ? byKey : [];
@@ -3136,7 +3232,7 @@ import {
     const latency = activity.latency || {};
 
     const headCard = h("div", { class: "card-h" });
-    headCard.append(h("h3", { class: "dash-title", text: "24 h" }));
+    headCard.append(h("h3", { class: "dash-title", text: periodLabel() }));
     headCard.append(
       h("span", {
         class: "card-h-meta",
@@ -3530,6 +3626,10 @@ import {
       if (!entry || typeof entry !== "object") return;
       recentEntries.unshift(entry);
       if (recentEntries.length > RECENT_LIMIT) recentEntries.length = RECENT_LIMIT;
+      // ⚠️ Une frame `call` n'alimente QUE « Derniers appels » (et, via `live`,
+      // la colonne « en cours »). Les AGRÉGATS et les GRAPHIQUES ne sont jamais
+      // recalculés par événement : ils suivent la requête de 30 s, quelle que
+      // soit la fenêtre affichée.
       paintRecent(false);
       return;
     }
@@ -3544,6 +3644,252 @@ import {
     // Snapshot (connexion / reconnexion) = rendu COMPLET ; `live` = en place.
     paintKeyBlock(isSnapshot);
     if (isSnapshot) paintRecent(true);
+  }
+
+  // ── Rangée des quatre graphiques (brique `HolafCharts`) ─────────────────
+
+  /**
+   * Blocs de la rangée `.dash-row--charts` + poignées des graphiques.
+   * Construite UNE fois, mise à jour ENSUITE en place.
+   */
+  let chartsRow = null;
+
+  /**
+   * Valeur transmise TELLE QUELLE à la brique : un nombre fini reste un nombre
+   * (zéro compris), tout le reste devient `null` (= TROU, rien n'est dessiné).
+   * ⚠️ Jamais `|| 0` : ce serait réintroduire le zéro mensonger supprimé côté
+   * serveur (un créneau sans données n'est pas un créneau à zéro).
+   */
+  function seriesValue(raw) {
+    return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+  }
+
+  /** Étiquettes d'une série du backend (jamais `undefined`). */
+  function seriesLabels(part) {
+    return part && Array.isArray(part.labels) ? part.labels : [];
+  }
+
+  /** Seaux d'une série du backend (jamais `undefined`). */
+  function seriesBuckets(part) {
+    return part && Array.isArray(part.buckets) ? part.buckets : [];
+  }
+
+  /**
+   * Un bloc de la rangée : en-tête (titre + période + légende), corps avec le
+   * conteneur du `<svg>` ET son état vide écrit.
+   */
+  function chartBlock(title) {
+    const block = h("section", { class: "dash-block card chart-card" });
+    const head = h("div", { class: "card-h" });
+    const titleEl = h("h3", { class: "dash-title" });
+    head.append(titleEl);
+    // La brique ne dessine PAS de légende : l'hôte la compose (noms + couleurs).
+    const legend = h("ul", { class: "chart-legend", attrs: { "aria-label": "Légende" } });
+    head.append(legend);
+    block.append(head);
+
+    const body = h("div", { class: "dash-body chart-body" });
+    const host = h("div", { class: "chart-host" });
+    const empty = h("p", { class: "dash-note muted chart-empty" });
+    empty.hidden = true;
+    body.append(host);
+    body.append(empty);
+    block.append(body);
+    return { block, titleEl, legend, host, empty, handle: null, title };
+  }
+
+  /**
+   * Diagnostic d'une série : `null` partout = AUCUNE DONNÉE ; des zéros
+   * explicites = activité nulle. Les deux méritent un état vide ÉCRIT — jamais
+   * un cadre blanc muet, jamais un zéro dessiné là où la donnée manque.
+   *
+   * @returns `null` si la série est représentable, sinon le texte à afficher.
+   */
+  function seriesState(series) {
+    let numbers = 0;
+    let nonZero = false;
+    for (const entry of series) {
+      for (const value of entry.values) {
+        if (value === null || value === undefined) continue;
+        numbers += 1;
+        if (value !== 0) {
+          nonZero = true;
+          break;
+        }
+      }
+      if (nonZero) break;
+    }
+    if (nonZero) return null;
+    return numbers > 0 ? "Rien à représenter sur cette période." : "Aucune donnée sur cette période.";
+  }
+
+  /** Total d'une série : somme des seules valeurs CONNUES (`null` si aucune). */
+  function seriesTotal(values) {
+    let sum = null;
+    for (const value of values) {
+      if (value === null || value === undefined) continue;
+      sum = (sum || 0) + value;
+    }
+    return sum;
+  }
+
+  /**
+   * Composante de la légende : pastille à la couleur EXACTE de la brique
+   * (`toneColor` = `var(--hc-…, var(--holaf-…, <hex>))`) + nom + total.
+   * La classe porte le même repli : si les styles en ligne sont bloqués par un
+   * futur CSP, la pastille reste visible.
+   */
+  function legendItem(name, tone, total) {
+    const item = h("li", { class: "chart-legend__item" });
+    const swatch = h("span", {
+      class: `chart-legend__swatch chart-legend__swatch--${tone}`,
+      attrs: { "aria-hidden": "true" },
+    });
+    if (charts && typeof charts.toneColor === "function") {
+      swatch.style.setProperty("--swatch", charts.toneColor(tone));
+    }
+    item.append(swatch);
+    item.append(document.createTextNode(`${name} ${formatCompact(total)}`));
+    return item;
+  }
+
+  /**
+   * Met à jour un bloc de graphique : titre + période, légende, état vide puis
+   * données. `handle.update()` re-rend le MÊME `<svg>` (aucun clignotement).
+   *
+   * @param block  bloc rendu par `chartBlock()`
+   * @param type   `barsStacked` | `stackedArea` | `lines` | `hbars`
+   * @param legend séries composant la légende (`[{name, tone, values}]`)
+   * @param spec   options passées à la brique (labels / series / values…)
+   */
+  function paintChart(block, type, legend, spec) {
+    block.titleEl.replaceChildren(
+      document.createTextNode(`${block.title} · `),
+      h("b", { class: "chart-period", text: periodLabel() }),
+    );
+    block.legend.replaceChildren(...legend.map((entry) => legendItem(entry.name, entry.tone, seriesTotal(entry.values))));
+
+    const state = seriesState(legend);
+    block.empty.textContent = state || "";
+    block.empty.hidden = state === null;
+    block.host.hidden = state !== null;
+
+    if (!block.handle) block.handle = charts[type](block.host, spec);
+    else block.handle.update(spec);
+  }
+
+  /** Crée la rangée des quatre graphiques (une seule fois). */
+  function buildChartsRow() {
+    const callsBlock = chartBlock("Appels dans le temps");
+    const tokensBlock = chartBlock("Tokens dans le temps");
+    const latencyBlock = chartBlock("Latence");
+    const byKeyBlock = chartBlock("Répartition par clé");
+    const row = h("div", { class: "dash-row dash-row--charts" });
+    row.append(callsBlock.block, tokensBlock.block, latencyBlock.block, byKeyBlock.block);
+    chartsRow = { row, calls: callsBlock, tokens: tokensBlock, latency: latencyBlock, byKey: byKeyBlock };
+    return chartsRow;
+  }
+
+  /**
+   * Peint (ou met à jour) la rangée des quatre graphiques à partir de
+   * `series` — les séries du backend, aux étiquettes PARTAGÉES.
+   *
+   * ⚠️ TONS : les séries temporelles n'utilisent que `ok` / `warn` / `danger`,
+   * dont les replis HEX de la brique garantissent la visibilité dans les six
+   * familles de thème. `accent` suit le THÈME (`#aeb1b5`, gris, en famille
+   * « neutre ») : il reste réservé à `hbars`, dont la brique fixe elle-même le
+   * ton (surchargeable par `--hc-accent`).
+   * @returns l'élément de rangée à insérer, ou `null` si la brique est absente
+   *          (aucun cadre vide n'est alors ajouté au tableau de bord).
+   */
+  function paintCharts(series) {
+    if (!charts || typeof charts.barsStacked !== "function") return null;
+    const data = series && typeof series === "object" ? series : {};
+    const parts = chartsRow || buildChartsRow();
+
+    // ── 1. Appels : barres empilées OK / interrompu / erreur ──
+    const callLabels = seriesLabels(data.calls);
+    const callBuckets = seriesBuckets(data.calls);
+    const callSeries = [
+      { name: "OK", tone: "ok", values: callBuckets.map((bucket) => (bucket ? seriesValue(bucket.ok) : null)) },
+      { name: "interrompu", tone: "warn", values: callBuckets.map((bucket) => (bucket ? seriesValue(bucket.aborted) : null)) },
+      { name: "erreur", tone: "danger", values: callBuckets.map((bucket) => (bucket ? seriesValue(bucket.error) : null)) },
+    ];
+    paintChart(parts.calls, "barsStacked", callSeries, {
+      labels: callLabels,
+      series: callSeries.map((entry) => ({ name: entry.name, tone: entry.tone, values: entry.values })),
+      unit: "appels",
+      height: 224,
+    });
+
+    // ── 2. Tokens : aires empilées entrée / sortie (un seau `null` = trou) ──
+    const tokenLabels = seriesLabels(data.tokens);
+    const tokenBuckets = seriesBuckets(data.tokens);
+    const tokenSeries = [
+      { name: "entrée", tone: "ok", values: tokenBuckets.map((bucket) => (bucket ? seriesValue(bucket.prompt) : null)) },
+      { name: "sortie", tone: "warn", values: tokenBuckets.map((bucket) => (bucket ? seriesValue(bucket.completion) : null)) },
+    ];
+    paintChart(parts.tokens, "stackedArea", tokenSeries, {
+      labels: tokenLabels,
+      series: tokenSeries.map((entry) => ({ name: entry.name, tone: entry.tone, values: entry.values })),
+      unit: "tokens",
+      height: 224,
+    });
+
+    // ── 3. Latence : deux courbes (moyenne pleine, maximum pointillé) ──
+    const latencyLabels = seriesLabels(data.latency);
+    const latencyBuckets = seriesBuckets(data.latency);
+    const latencySeries = [
+      { name: "moyenne", tone: "ok", values: latencyBuckets.map((bucket) => (bucket ? seriesValue(bucket.avgMs) : null)) },
+      { name: "maximum", tone: "warn", dashed: true, values: latencyBuckets.map((bucket) => (bucket ? seriesValue(bucket.maxMs) : null)) },
+    ];
+    paintChart(parts.latency, "lines", latencySeries, {
+      labels: latencyLabels,
+      series: latencySeries.map((entry) => ({
+        name: entry.name,
+        tone: entry.tone,
+        dashed: Boolean(entry.dashed),
+        values: entry.values,
+      })),
+      unit: "ms",
+      height: 224,
+    });
+
+    // ── 4. Répartition par clé : barres horizontales ──
+    const keyRows = Array.isArray(data.byKey) ? data.byKey : [];
+    const keyLabels = keyRows.map((row) => (row && row.key ? String(row.key) : "inconnu"));
+    const keyValues = keyRows.map((row) => (row ? seriesValue(row.calls) : null));
+    const keyLegend = [{ name: "appels", tone: "accent", values: keyValues }];
+    paintChart(parts.byKey, "hbars", keyLegend, {
+      labels: keyLabels,
+      values: keyValues,
+      unit: "appels",
+      height: Math.max(224, Math.min(320, keyValues.length * 52)),
+    });
+    return parts.row;
+  }
+
+  /**
+   * Bandeau de COUVERTURE — garde-fou anti-mensonge. Sur une fenêtre plus
+   * longue que l'historique conservé, on dit DEPUIS QUAND les données existent
+   * au lieu de laisser croire que la période est pleine.
+   */
+  function paintCoverage(coverage) {
+    const banner = $("dash-coverage");
+    if (!banner) return;
+    const info = coverage && typeof coverage === "object" ? coverage : null;
+    if (!info || info.complete === true) {
+      banner.hidden = true;
+      banner.textContent = "";
+      return;
+    }
+    banner.hidden = false;
+    if (info.reason === "no-data" || !info.from) {
+      banner.textContent =
+        "Aucun appel journalisé : les graphiques restent vides plutôt que d'afficher des zéros.";
+      return;
+    }
+    banner.textContent = `Données disponibles depuis le ${formatDate(info.from)} — la période demandée (${periodLabel()}) dépasse l'historique conservé.`;
   }
 
   /**
@@ -3562,13 +3908,15 @@ import {
       host.replaceChildren();
       dashHosts = null;
       lastDashboard = null;
+      paintCoverage(null);
       return;
     }
     if (empty) empty.hidden = true;
     lastDashboard = data;
     recentEntries = Array.isArray(data.recent) ? data.recent.slice(0, RECENT_LIMIT) : [];
 
-    // Bandeau KPI → trois colonnes (direct | 24 h + clés | tokens) → appels.
+    // Bandeau KPI → rangée de graphiques → trois colonnes (direct | période + clés
+    // | tokens) → appels.
     const view = liveState ? liveView() : data.live;
     const summaryHost = renderSummaryBlock(data.activity, data.tokens, view);
     const row = h("div", { class: "dash-row dash-row--top" });
@@ -3578,23 +3926,40 @@ import {
     row.append(liveHost);
     row.append(keyHost);
     row.append(renderTokensBlock(data.tokens));
-    host.replaceChildren(summaryHost, row, recentHost);
+    // La rangée de graphiques est un élément PERSISTANT : on la réinsère telle
+    // quelle (ses `<svg>` survivent au rafraîchissement, aucun clignotement).
+    const chartsHost = paintCharts(data.series);
+    const blocks = [summaryHost, chartsHost, row, recentHost].filter(Boolean);
+    host.replaceChildren(...blocks);
+    paintCoverage(data.coverage);
     // Références des blocs DIRECT (seuls repeints par le WebSocket).
     dashHosts = { live: liveHost, key: keyHost, recent: recentHost, summary: summaryHost };
   }
 
-  /** Charge (et peint) les AGRÉGATS — garde anti-réentrance. */
-  async function loadDashboard() {
-    if (dashboardLoading) return;
+  /**
+   * Charge (et peint) les AGRÉGATS de la fenêtre COURANTE.
+   *
+   * `force` : une action de l'utilisateur (sélecteur de durée, « Rafraîchir »)
+   * passe outre la garde anti-réentrance ; une réponse devenue périmée (fenêtre
+   * changée entre-temps) est ignorée au lieu d'écraser l'affichage.
+   */
+  async function loadDashboard(options) {
+    const force = Boolean(options && options.force);
+    if (dashboardLoading && !force) return;
+    const asked = dashboardWindow;
+    const token = ++dashboardRequest;
     dashboardLoading = true;
     try {
-      const data = await apiRequest("/api/dashboard");
+      const data = await apiRequest(`/api/dashboard?window=${encodeURIComponent(asked)}`);
+      if (token !== dashboardRequest) return; // une fenêtre plus récente a pris la main
       renderDashboard(data);
-      setActivityStatus(`Agrégats à ${new Date().toLocaleTimeString("fr-FR", { hour12: false })}`);
+      setActivityStatus(
+        `Agrégats ${periodLabel(asked)} à ${new Date().toLocaleTimeString("fr-FR", { hour12: false })}`,
+      );
     } catch (err) {
-      handleApiError(err, "Impossible de charger l'activité.");
+      if (token === dashboardRequest) handleApiError(err, "Impossible de charger l'activité.");
     } finally {
-      dashboardLoading = false;
+      if (token === dashboardRequest) dashboardLoading = false;
     }
   }
 
@@ -3608,6 +3973,8 @@ import {
   function startAggregatesRefresh() {
     stopAggregatesRefresh();
     dashboardTimer = setInterval(() => {
+      // ⚠️ `loadDashboard()` relit `dashboardWindow` : le poll CONSERVE la
+      // fenêtre choisie par l'utilisateur (jamais de retour silencieux au défaut).
       if (activeTab === "activity" && !document.hidden) loadDashboard();
     }, AGGREGATES_REFRESH_MS);
   }
@@ -4035,6 +4402,10 @@ import {
   }
 
   function wireToolbars() {
+    // Sélecteur de durée de l'onglet Activité : construit UNE fois depuis
+    // `DASHBOARD_WINDOWS` (vrais `<button aria-pressed>` dans un `role="group"`).
+    renderPeriodSelector();
+
     const servicesFilter = $("services-filter");
     if (servicesFilter) servicesFilter.addEventListener("input", renderServices);
     const servicesReload = $("services-reload");
@@ -4052,11 +4423,12 @@ import {
     const settingsSave = $("settings-save");
     if (settingsSave) settingsSave.addEventListener("click", () => saveSettings());
 
-    // « Rafraîchir » = relire les AGRÉGATS et rouvrir le direct s'il est tombé.
+    // « Rafraîchir » = relire les AGRÉGATS (fenêtre courante) et rouvrir le
+    // direct s'il est tombé.
     const activityReload = $("activity-reload");
     if (activityReload) {
       activityReload.addEventListener("click", () => {
-        loadDashboard();
+        loadDashboard({ force: true });
         startLive();
       });
     }

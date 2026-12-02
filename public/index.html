@@ -17,6 +17,7 @@
   <!-- CSS des briques extraits via getCss() (scripts/extract-holaf-css.mjs). -->
   <link rel="stylesheet" href="vendor/holaf/holaf-modal.css" />
   <link rel="stylesheet" href="vendor/holaf/holaf-toast.css" />
+  <link rel="stylesheet" href="vendor/holaf/holaf-charts.css" />
 
   <!-- Brique FONDATION `tokens` : la SEULE autorisée à poser les variables
        --holaf-* sur :root. Script classique (aucun export ESM) et SYNCHRONE :
@@ -236,16 +237,24 @@
       <header class="panel-head">
         <div class="panel-head-text">
           <h2>Activité</h2>
-          <p class="panel-hint">État de la concurrence <strong>en direct</strong>, chiffres
-            des 24 dernières heures et consommation de tokens. Le direct est poussé par le
-            serveur ; les chiffres 24 h se rafraîchissent toutes les 30 s et à chaque retour
-            sur cet onglet.</p>
+          <p class="panel-hint">État de la concurrence <strong>en direct</strong>, chiffres de
+            la période sélectionnée et consommation de tokens. Le direct est poussé par le
+            serveur ; les agrégats et les graphiques se rafraîchissent toutes les 30 s et à
+            chaque retour sur cet onglet.</p>
         </div>
         <div class="panel-head-actions">
           <span class="toolbar-status" id="activity-status" role="status" aria-live="polite"></span>
+          <!-- Sélecteur de durée : les boutons (`data-window`, `aria-pressed`) sont
+               construits par app.js depuis la source unique des libellés. -->
+          <div class="period-group" id="activity-period" role="group"
+               aria-label="Période des agrégats"></div>
           <button type="button" class="btn" id="activity-reload">Rafraîchir</button>
         </div>
       </header>
+
+      <!-- Couverture RÉELLE du journal : affiché seulement si la période demandée
+           dépasse l'historique conservé (aucun zéro inventé). -->
+      <p class="dash-coverage" id="dash-coverage" role="status" hidden></p>
 
       <p class="empty" id="activity-empty" hidden>Chargement…</p>
       <div class="dash" id="dashboard"></div>
@@ -397,6 +406,7 @@
   <script type="module" src="vendor/holaf/holaf-modal.js"></script>
   <script type="module" src="vendor/holaf/holaf-toast.js"></script>
   <script type="module" src="vendor/holaf/holaf-fetch.js"></script>
+  <script type="module" src="vendor/holaf/holaf-charts.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

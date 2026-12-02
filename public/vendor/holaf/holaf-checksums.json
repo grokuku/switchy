@@ -25,6 +25,11 @@
       "file": "holaf-fetch.js",
       "version": "0.2.0",
       "sha256": "585e9a0d608db6bfe02a7f6e141a3cd125fe7aafbb1e458f5b73d983b02ee3ba"
+    },
+    "charts": {
+      "file": "holaf-charts.js",
+      "version": "0.1.0",
+      "sha256": "a42473977be528729b275b425d3fb9ef8f29c71534976859afe1c8fb67625f52"
     }
   }
 }
