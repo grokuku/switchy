@@ -249,8 +249,11 @@ describe("Graphiques — rafraîchissement sans clignotement", () => {
 
   it("la hauteur de repère du graphique est déduite de la boîte, pas figée", () => {
     // `fitCharts()` calcule le repère (`1000 × height`) pour ATTEINDRE une
-    // hauteur rendue cible…
-    expect(bodyOf("fitCharts")).toContain("height = Math.round((target * 1000 * 100) / width) / 100");
+    // hauteur rendue cible, en ARRONDISSANT VERS LE BAS : la hauteur rendue
+    // vaut `largeur × repère / 1000`, donc arrondir au plus proche faisait
+    // dépasser l'hôte de 0,2 à 0,3 px (mesuré) — dépassement que seul
+    // `overflow: hidden` de l'hôte masquait, c'est-à-dire du rognage.
+    expect(bodyOf("fitCharts")).toContain("height = Math.floor((target * 1000 * 100) / width) / 100");
     // …et retombe sur la hauteur naturelle du bloc quand la boîte est inutilisable.
     expect(bodyOf("fitCharts")).toContain("let height = block.baseHeight");
     // La place MESURÉE n'est utilisable que si la rangée a une hauteur IMPOSÉE

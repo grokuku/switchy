@@ -770,18 +770,35 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
 }
 
-/* ═══ Répartition VERTICALE de référence (≥ 1920×1080) ═══════════════════
-   Au-delà du FullHD le panneau est zoomé pour retrouver EXACTEMENT une mise
-   en page de 1920×1080 en px CSS : les poids ci-dessous valent donc pour les
-   deux cas. Les TROIS rangées reçoivent un poids explicite, volontairement
-   décroissant :
+/* ═══ Répartition VERTICALE « remplir la place » (≥ 1600 × 900) ══════════
+   Les TROIS rangées reçoivent un poids explicite, volontairement décroissant :
      – rangée 1 (graphes) : la plus forte — c'est elle qui doit grossir ;
      – rangée 2 (chiffres) : moyenne, et son minimum `min-content` interdit
        aux sous-tableaux (« 24 h », « Tokens ») de s'écraser ;
      – rangée 3 (direct + appels) : la plus faible, minimum ZÉRO assumé — son
        tableau défile en interne (demande utilisateur), donc elle absorbe la
-       contrainte sans rien rogner. */
-@media (min-width: 1920px) and (min-height: 1080px) {
+       contrainte sans rien rogner.
+   Ainsi la somme des trois poids vaut exactement la hauteur laissée par le
+   bandeau de KPI : le reliquat est ABSORBÉ (aucun vide sous la rangée 3), et
+   les graphes gagnent la hauteur que leur cèdent les deux autres rangées.
+
+   ⚠️ SEUIL — mesuré, pas décoratif. Il portait auparavant sur
+   `(min-width: 1920px) and (min-height: 1080px)`, c.-à-d. sur le FullHD
+   EXACT. Or une fenêtre de navigateur sur un écran 1080p ne fait jamais
+   1080 px de haut (barre d'onglets + barre d'adresse + barre des tâches :
+   ≈ 900–990 px) : le mode « remplir » ne s'activait donc JAMAIS chez
+   l'utilisateur, la grille retombait sur la colonne flex à hauteurs
+   naturelles, et le contenu dépassait de quelques dizaines de px ⇒ la fine
+   barre de défilement de `.content` (mesuré : 63 px à 1920×950, 20 px à
+   1920×993, barre de 15 px dans les deux cas). Le seuil exprime désormais la
+   CONTRAINTE RÉELLE, la même que celle des colonnes :
+     – `min-width: 1600px` = le palier où la grille passe à trois colonnes
+       (voir `@media (max-width: 1599px)`), c'est-à-dire l'échelle FullHD ;
+     – `min-height: 900px` = la hauteur de fenêtre à partir de laquelle la
+       place disponible vaut celle d'un FullHD « fenêtré ». En dessous, la
+       mise en page à hauteurs naturelles reste préférable (le contenu défile,
+       ce qui est accepté sous le FullHD). */
+@media (min-width: 1600px) and (min-height: 900px) {
   /* Le panneau passe de `1 0 auto` à `1 1 auto` : sa hauteur devient DÉFINIE
      (exactement celle de la zone de contenu). C'est la CONDITION pour que les
      `fr` des trois rangées soient résolues contre une hauteur connue — avec
@@ -797,7 +814,7 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   .dash {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1.4fr) minmax(min-content, 1.1fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1.8fr) minmax(min-content, 1.1fr) minmax(0, 0.9fr);
   }
 
   .dash > .kpi-grid { min-width: 0; }
@@ -1290,6 +1307,17 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
      (un `height: 100%` sur le <table> ne serait pas résolu ici). */
   display: flex;
   flex-direction: column;
+}
+
+/* « En ce moment » : la liste des lignes fournisseur est SERRÉE en haut et
+   cède la hauteur quand la rangée en manque (c'est la rangée la plus faible de
+   la grille pondérée). Une ligne fait 34 px ; au-delà de la place laissée,
+   c'est la LISTE qui défile — jamais la carte qui déborde, et sans
+   `overflow: hidden` (rien n'est rogné). */
+.live-card .dash-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* En-têtes collés en haut de la zone qui défile : les lignes passent dessous

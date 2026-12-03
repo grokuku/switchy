@@ -3850,13 +3850,27 @@ import {
     // hauteur renverrait le résultat du rendu précédent (référence circulaire),
     // on en déduit donc la cible de la LARGEUR des colonnes.
     const fitted = Boolean(dash) && getComputedStyle(dash).display === "grid";
+    // Facteur `zoom` du panneau : `getBoundingClientRect()` rend des px
+    // AFFICHÉS (zoomés), `clientWidth` des px LOCAUX. Mélanger les deux
+    // ferait grandir la cible de k à chaque passe (mesuré : emballement à
+    // 3262 px sous zoom 1,3333). On ramène donc la hauteur mesurée en px
+    // LOCAUX, en gardant sa partie fractionnaire (l'arrondi vers le bas de
+    // l'étape 3 garantit alors que le `<svg>` ne dépasse jamais sa boîte).
+    const zoomFactor = Number(getComputedStyle($("panel-activity")).zoom) || 1;
     for (const group of chartGroups()) {
       // ── 1. Boîte RÉELLE de chaque graphique du groupe ──
       const boxes = [];
       for (const block of group) {
         if (!block || !block.handle || !block.spec || block.host.hidden) continue;
-        const width = block.host.clientWidth;
-        const avail = block.host.clientHeight;
+        // Largeur et hauteur mesurées en px LOCAUX **fractionnaires** : la
+        // hauteur rendue d'un `<svg>` vaut `largeur × repère / 1000`, donc
+        // arrondir la largeur à l'entier (`clientWidth`) suffisait à faire
+        // dépasser la boîte de 0,1 à 0,3 px. Avec la largeur exacte et
+        // l'arrondi vers le bas du repère, le tracé tient dans sa boîte au
+        // pixel près (mesuré : débordement nul dans les deux thèmes).
+        const rect = block.host.getBoundingClientRect();
+        const width = rect.width / zoomFactor;
+        const avail = rect.height / zoomFactor;
         // Boîte inexploitable (onglet masqué, carte vide, réduction à zéro).
         if (!(width >= 80)) continue;
         boxes.push({ block, width, avail });
@@ -3874,15 +3888,19 @@ import {
         // l'autre, donc la 3ᵉ carte (deux colonnes) s'aplatit au lieu d'étirer
         // la rangée et d'écraser les deux autres.
         target = Math.min(
-          ...boxes.map((box) => Math.round((box.block.baseHeight * box.width) / 1000)),
+          ...boxes.map((box) => Math.floor((box.block.baseHeight * box.width) / 1000)),
         );
       }
       // ── 3. Repère de chaque graphique pour ATTEINDRE cette cible ──
       for (const { block, width } of boxes) {
         let height = block.baseHeight;
-        // Deux décimales : à une unité près la cible n'était pas tenue (0,7 px
-        // d'écart entre une carte simple et une carte double largeur).
-        if (target >= 60) height = Math.round((target * 1000 * 100) / width) / 100;
+        // Deux décimales, et ARRONDI VERS LE BAS : la hauteur RENDUE vaut
+        // `width × height / 1000`, donc arrondir le repère au plus proche
+        // faisait dépasser l'hôte de 0,2 à 0,3 px (mesuré) — que seul
+        // `overflow: hidden` de `.chart-host` masquait, c.-à-d. du rognage.
+        // En arrondissant vers le bas, le `<svg>` ne dépasse JAMAIS sa boîte
+        // et rien n'est jamais coupé, à aucun écran.
+        if (target >= 60) height = Math.floor((target * 1000 * 100) / width) / 100;
         if (!height || height === block.spec.height) continue;
         block.spec = Object.assign({}, block.spec, { height });
         // Re-rendu dans le MÊME <svg> : aucun clignotement, aucun nouveau nœud.
