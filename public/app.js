@@ -194,6 +194,9 @@ import {
         /* Brique optionnelle : le toast garde son thème précédent. */
       }
     }
+    // Un thème peut changer les polices (donc la hauteur des en-têtes et des
+    // graphiques) : les hauteurs de repère se recalculent sur la boîte réelle.
+    scheduleFit();
     return true;
   }
 
@@ -2851,8 +2854,17 @@ import {
   /** Cadence des AGRÉGATS (ms) — le DIRECT, lui, est poussé par le serveur. */
   const AGGREGATES_REFRESH_MS = 30000;
 
-  /** Nombre de lignes « Derniers appels » affichées (identique au serveur). */
-  const RECENT_LIMIT = 12;
+  /**
+   * Nombre de lignes « Derniers appels » AFFICHÉES.
+   *
+   * Le serveur en envoie jusqu'à `DASHBOARD_RECENT_LIMIT` (12) : on n'en garde
+   * que huit côté client — c'est la solution la moins invasive (aucune
+   * constante du backend touchée) et c'est ce qui rend la carte compatible
+   * avec un tiers de la hauteur de la grille. La carte pouvant défiler en
+   * interne, la limite n'est pas une contrainte de lisibilité : c'est un
+   * plafond de contenu.
+   */
+  const RECENT_LIMIT = 8;
 
   let dashboardTimer = null;
   let dashboardLoading = false;
@@ -3616,6 +3628,9 @@ import {
     while (tbody.children.length > RECENT_LIMIT) tbody.removeChild(tbody.lastElementChild);
     const meta = dashHosts.recent.querySelector(".card-h-meta");
     if (meta) meta.textContent = `${recentEntries.length} plus récent(s) · heure locale`;
+    // Le tableau vient d'être modifié : la coupure des lignes se recale sur la
+    // place réelle de la carte (une ligne de plus peut entrer).
+    scheduleFit();
   }
 
   /** Applique une frame du direct (`snapshot`, `live` ou `call`). */
@@ -3649,7 +3664,7 @@ import {
   // ── Rangée des quatre graphiques (brique `HolafCharts`) ─────────────────
 
   /**
-   * Blocs de la rangée `.dash-row--charts` + poignées des graphiques.
+   * Blocs de la rangée 1 `.dash-row--trends` + poignées des graphiques.
    * Construite UNE fois, mise à jour ENSUITE en place.
    */
   let chartsRow = null;
@@ -3762,7 +3777,15 @@ import {
    * @param legend séries composant la légende (`[{name, tone, values}]`)
    * @param spec   options passées à la brique (labels / series / values…)
    */
-  function paintChart(block, type, legend, spec) {
+  function paintChart(block, type, legend, spec, baseHeight) {
+    // Trace du dernier rendu : `fitCharts()` rejoue la MÊME recette avec une
+    // autre hauteur de repère (aucune donnée n'est recalculée ici).
+    // `baseHeight` = hauteur NATURELLE du bloc (celle du rendu hors grille
+    // pondérée), mémorisée pour pouvoir y revenir si la fenêtre rétrécit.
+    block.type = type;
+    block.legendData = legend;
+    block.baseHeight = typeof baseHeight === "number" ? baseHeight : spec.height;
+    block.spec = spec;
     block.titleEl.replaceChildren(
       document.createTextNode(`${block.title} · `),
       h("b", { class: "chart-period", text: periodLabel() }),
@@ -3778,16 +3801,202 @@ import {
     else block.handle.update(spec);
   }
 
-  /** Crée la rangée des quatre graphiques (une seule fois). */
+  /**
+   * Crée les blocs de graphique (une seule fois) et les range dans les DEUX
+   * rangées de la grille :
+   *   – rangée 1 (`.dash-row--trends`) : appels · tokens · latence ;
+   *   – rangée 2 (`.dash-row--panels`) : répartition par clé (avec « 24 h »
+   *     et « Tokens », insérés par `renderDashboard`).
+   *
+   * La rangée de la répartition n'est PAS créée ici : elle est reconstruite à
+   * chaque rendu autour de ce bloc PERSISTANT (son `<svg>` survit donc au
+   * rafraîchissement, comme avant).
+   */
   function buildChartsRow() {
     const callsBlock = chartBlock("Appels dans le temps");
     const tokensBlock = chartBlock("Tokens dans le temps");
     const latencyBlock = chartBlock("Latence");
     const byKeyBlock = chartBlock("Répartition par clé");
-    const row = h("div", { class: "dash-row dash-row--charts" });
-    row.append(callsBlock.block, tokensBlock.block, latencyBlock.block, byKeyBlock.block);
-    chartsRow = { row, calls: callsBlock, tokens: tokensBlock, latency: latencyBlock, byKey: byKeyBlock };
+    const trends = h("div", { class: "dash-row dash-row--trends" });
+    trends.append(callsBlock.block, tokensBlock.block, latencyBlock.block);
+    chartsRow = { trends, calls: callsBlock, tokens: tokensBlock, latency: latencyBlock, byKey: byKeyBlock };
     return chartsRow;
+  }
+
+  /**
+   * Ajuste la HAUTEUR de repère de chaque graphique à la place que la grille
+   * lui laisse réellement.
+   *
+   * La brique dessine dans un repère `1000 × height` puis laisse le navigateur
+   * le mettre à l'échelle (`width: 100%` / `height: auto`) : la hauteur rendue
+   * vaut donc `largeur × height / 1000`. Pour occuper EXACTEMENT la boîte de
+   * l'hôte (elle-même étirée par la rangée), on en déduit `height`.
+   *
+   * ⚠️ Aucune hauteur en pixels n'est FIGÉE : la valeur calculée est le repère
+   * interne de la brique, dérivée de la mise en page — elle suit donc tous les
+   * écrans et le `zoom` du panneau.
+   *
+   * ⚠️ La hauteur RENDUE est la GRANDEUR PILOTÉE, jamais la largeur : les cartes
+   * d'une même rangée ont la MÊME hauteur rendue même quand leurs largeurs
+   * diffèrent (sous 1600 px la 3ᵉ carte occupe deux colonnes). Un repère est
+   * donc calculé PAR CARTE à partir d'une cible COMMUNE au groupe.
+   */
+  function fitCharts() {
+    if (!chartsRow) return;
+    const dash = $("dashboard");
+    // La grille pondérée (≥ 1920×1080) est la SEULE où la hauteur d'une rangée
+    // ne dépend pas de son contenu : c'est là que la place disponible peut être
+    // MESURÉE. Ailleurs la rangée est dimensionnée par son contenu : mesurer sa
+    // hauteur renverrait le résultat du rendu précédent (référence circulaire),
+    // on en déduit donc la cible de la LARGEUR des colonnes.
+    const fitted = Boolean(dash) && getComputedStyle(dash).display === "grid";
+    for (const group of chartGroups()) {
+      // ── 1. Boîte RÉELLE de chaque graphique du groupe ──
+      const boxes = [];
+      for (const block of group) {
+        if (!block || !block.handle || !block.spec || block.host.hidden) continue;
+        const width = block.host.clientWidth;
+        const avail = block.host.clientHeight;
+        // Boîte inexploitable (onglet masqué, carte vide, réduction à zéro).
+        if (!(width >= 80)) continue;
+        boxes.push({ block, width, avail });
+      }
+      if (!boxes.length) continue;
+      // ── 2. Hauteur RENDUE visée, COMMUNE au groupe ──
+      let target = 0;
+      if (fitted) {
+        // Rangée de hauteur DÉFINIE : on remplit la place laissée par la grille.
+        target = Math.min(...boxes.map((box) => box.avail));
+      } else {
+        // Rangée de hauteur NATURELLE : cible = hauteur naturelle du bloc le
+        // plus ÉTROIT (celle qu'aurait chaque carte seule sur sa colonne). Ce
+        // calcul ne dépend QUE des largeurs : il est stable d'un rendu à
+        // l'autre, donc la 3ᵉ carte (deux colonnes) s'aplatit au lieu d'étirer
+        // la rangée et d'écraser les deux autres.
+        target = Math.min(
+          ...boxes.map((box) => Math.round((box.block.baseHeight * box.width) / 1000)),
+        );
+      }
+      // ── 3. Repère de chaque graphique pour ATTEINDRE cette cible ──
+      for (const { block, width } of boxes) {
+        let height = block.baseHeight;
+        // Deux décimales : à une unité près la cible n'était pas tenue (0,7 px
+        // d'écart entre une carte simple et une carte double largeur).
+        if (target >= 60) height = Math.round((target * 1000 * 100) / width) / 100;
+        if (!height || height === block.spec.height) continue;
+        block.spec = Object.assign({}, block.spec, { height });
+        // Re-rendu dans le MÊME <svg> : aucun clignotement, aucun nouveau nœud.
+        paintChart(block, block.type, block.legendData, block.spec, block.baseHeight);
+      }
+    }
+  }
+
+  /**
+   * Groupes de cartes dont les graphiques doivent avoir la MÊME hauteur rendue.
+   * Les trois séries temporelles partagent la rangée 1 ; la répartition par clé
+   * est seule dans la sienne (elle ne peut donc pas être étirée par une voisine).
+   */
+  function chartGroups() {
+    if (!chartsRow) return [];
+    return [
+      [chartsRow.calls, chartsRow.tokens, chartsRow.latency],
+      [chartsRow.byKey],
+    ];
+  }
+
+  /**
+   * Hauteurs recalculées, jamais figées : tout changement de la place laissée
+   * aux graphiques (bandeau de couverture qui apparaît, bascule deux/trois
+   * colonnes, changement de thème, `zoom` du panneau) repasse par ici.
+   */
+  let fitFrame = 0;
+
+  /** Regroupe les demandes de réajustement dans UNE frame (jamais d'empilement). */
+  function scheduleFit() {
+    if (fitFrame) return;
+    fitFrame = requestAnimationFrame(() => {
+      fitFrame = 0;
+      fitCharts();
+      fitCallsRows();
+    });
+  }
+
+  /**
+   * Boîtes SURVEILLÉES. `ResizeObserver` est le déclencheur de référence : il
+   * réagit à la taille RÉELLE du conteneur, donc aussi bien à l'apparition du
+   * bandeau de couverture qu'à un changement de thème ou de police — là où
+   * l'évènement `resize` de la fenêtre ne voit rien.
+   */
+  const boxObserver = typeof ResizeObserver === "function" ? new ResizeObserver(() => scheduleFit()) : null;
+  const observedBoxes = new Set();
+
+  /** Surveille une boîte (dédoublonné, éléments détachés oubliés au passage). */
+  function observeBox(el) {
+    if (!boxObserver || !el) return;
+    for (const seen of observedBoxes) {
+      if (seen.isConnected) continue;
+      boxObserver.unobserve(seen);
+      observedBoxes.delete(seen);
+    }
+    if (observedBoxes.has(el)) return;
+    observedBoxes.add(el);
+    boxObserver.observe(el);
+  }
+
+  /**
+   * Surveille les boîtes qui décident de la place des graphiques : l'hôte de
+   * chaque `<svg>` (sa hauteur est celle qu'on remplit) et la carte des
+   * « Derniers appels » (sa zone défilante décide de la coupure des lignes).
+   * Idempotent : les cartes de la rangée 1 sont persistantes, seule la carte
+   * des appels est reconstruite à chaque rendu.
+   */
+  function observeCharts() {
+    if (!chartsRow) return;
+    for (const group of chartGroups()) {
+      for (const block of group) if (block && block.host) observeBox(block.host);
+    }
+    if (dashHosts && dashHosts.recent) observeBox(dashHosts.recent);
+  }
+
+  /**
+   * Coupure PROPRE du défilement de « Derniers appels ».
+   *
+   * La zone défilante a rarement une hauteur multiple de celle d'une ligne :
+   * la ligne suivante apparaissait donc à moitié sous le dernier filet. On
+   * demande aux lignes de se partager EXACTEMENT la zone : `n` lignes entières
+   * (`n = plancher(zone / ligne)`) occupent la hauteur disponible, et la
+   * suivante commence pile au bord.
+   *
+   * ⚠️ Le calcul est fait en px LOCAUX (`clientHeight`, insensible au `zoom` du
+   * panneau) et n'agit que si la coupure serait sale ; quand toutes les lignes
+   * tiennent, la variable est retirée et les lignes reprennent leur hauteur
+   * naturelle (elles se la répartissent comme avant).
+   */
+  function fitCallsRows() {
+    const card = dashHosts && dashHosts.recent;
+    const wrap = card && card.querySelector(".table-wrap");
+    if (!wrap) return;
+    // Repartir de la hauteur NATURELLE des lignes avant de mesurer.
+    card.style.removeProperty("--calls-row-h");
+    const tbody = wrap.querySelector("tbody");
+    const row = tbody && tbody.firstElementChild;
+    const total = tbody ? tbody.children.length : 0;
+    if (!row || total < 2) return;
+    const boxHeight = wrap.getBoundingClientRect().height;
+    if (!(boxHeight > 0)) return;
+    // Facteur `zoom` : les rects sont rendus, `clientHeight` est local.
+    const k = wrap.clientHeight / boxHeight;
+    const rowHeight = row.getBoundingClientRect().height * k;
+    if (!(rowHeight > 0)) return;
+    // L'en-tête est collant et occupe le haut de la zone.
+    const head = wrap.querySelector("thead");
+    const headHeight = head ? head.getBoundingClientRect().height * k : 0;
+    const room = wrap.clientHeight - headHeight;
+    const visible = Math.floor(room / rowHeight);
+    // Tout tient (ou plus rien ne tient) : aucune coupure à corriger.
+    if (visible <= 0 || visible >= total) return;
+    if (room - visible * rowHeight < 0.5) return; // coupure déjà nette
+    card.style.setProperty("--calls-row-h", `${room / visible}px`);
   }
 
   /**
@@ -3799,8 +4008,10 @@ import {
    * familles de thème. `accent` suit le THÈME (`#aeb1b5`, gris, en famille
    * « neutre ») : il reste réservé à `hbars`, dont la brique fixe elle-même le
    * ton (surchargeable par `--hc-accent`).
-   * @returns l'élément de rangée à insérer, ou `null` si la brique est absente
-   *          (aucun cadre vide n'est alors ajouté au tableau de bord).
+   * @returns `{ trends, byKey }` — la rangée des trois séries temporelles et le
+   *          bloc de répartition par clé (à insérer dans la rangée 2), ou
+   *          `null` si la brique est absente (aucun cadre vide n'est alors
+   *          ajouté au tableau de bord).
    */
   function paintCharts(series) {
     if (!charts || typeof charts.barsStacked !== "function") return null;
@@ -3866,7 +4077,7 @@ import {
       unit: "appels",
       height: Math.max(224, Math.min(320, keyValues.length * 52)),
     });
-    return parts.row;
+    return { trends: parts.trends, byKey: parts.byKey.block };
   }
 
   /**
@@ -3915,23 +4126,35 @@ import {
     lastDashboard = data;
     recentEntries = Array.isArray(data.recent) ? data.recent.slice(0, RECENT_LIMIT) : [];
 
-    // Bandeau KPI → rangée de graphiques → trois colonnes (direct | période + clés
-    // | tokens) → appels.
+    // Grille en TROIS rangées (mise en page seulement, aucune donnée nouvelle) :
+    //   1. les trois séries temporelles — appels · tokens · latence ;
+    //   2. répartition par clé · synthèse de la période (« 24 h ») · tokens ;
+    //   3. direct (« En ce moment », 1/3) · « Derniers appels » (2/3).
     const view = liveState ? liveView() : data.live;
     const summaryHost = renderSummaryBlock(data.activity, data.tokens, view);
-    const row = h("div", { class: "dash-row dash-row--top" });
     const liveHost = renderLiveBlock(view);
     const keyHost = renderKeyBlock(keysWithLive(data.byKey), data.activity);
     const recentHost = renderRecentBlock(recentEntries);
-    row.append(liveHost);
-    row.append(keyHost);
-    row.append(renderTokensBlock(data.tokens));
-    // La rangée de graphiques est un élément PERSISTANT : on la réinsère telle
-    // quelle (ses `<svg>` survivent au rafraîchissement, aucun clignotement).
-    const chartsHost = paintCharts(data.series);
-    const blocks = [summaryHost, chartsHost, row, recentHost].filter(Boolean);
+    // La rangée des séries temporelles est un élément PERSISTANT : on la
+    // réinsère telle quelle (ses `<svg>` survivent au rafraîchissement, aucun
+    // clignotement) ; le bloc « Répartition par clé » l'est aussi et vient
+    // s'insérer en tête de la rangée 2.
+    const chartRows = paintCharts(data.series);
+    const panelsRow = h("div", { class: "dash-row dash-row--panels" });
+    panelsRow.append(
+      ...[chartRows && chartRows.byKey, keyHost, renderTokensBlock(data.tokens)].filter(Boolean),
+    );
+    const bottomRow = h("div", { class: "dash-row dash-row--bottom" });
+    bottomRow.append(liveHost, recentHost);
+    const blocks = [summaryHost, chartRows && chartRows.trends, panelsRow, bottomRow].filter(Boolean);
     host.replaceChildren(...blocks);
+    // Bandeau de couverture AVANT toute mesure : il retire de la hauteur à la
+    // rangée 1, donc la mesurer après coup rognait le bas des graphes.
     paintCoverage(data.coverage);
+    // Les hauteurs se déduisent de la place RÉELLE : mesure seulement une fois
+    // les cartes dans le document (la frame suivante regroupe tout).
+    observeCharts();
+    scheduleFit();
     // Références des blocs DIRECT (seuls repeints par le WebSocket).
     dashHosts = { live: liveHost, key: keyHost, recent: recentHost, summary: summaryHost };
   }
@@ -4481,6 +4704,12 @@ import {
       startLive();
     }
   });
+
+  // Redimensionnement : les graphiques se réajustent à la boîte que la grille
+  // leur laisse (aucune hauteur figée). `ResizeObserver` fait déjà l'essentiel
+  // (il voit la place RÉELLE des cartes) ; cet écouteur couvre les changements
+  // de fenêtre qui ne redimensionnent aucune carte observée.
+  window.addEventListener("resize", () => scheduleFit());
 
   wireSession();
   initTheme();

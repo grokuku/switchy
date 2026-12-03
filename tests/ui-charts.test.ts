@@ -79,10 +79,10 @@ describe("Graphiques — la brique fait tout le tracé", () => {
       expect(body, ctor).toContain(`paintChart(parts.${block}, "${ctor}", ${series}, {`);
       expect(body, unit).toContain(`unit: "${unit}"`);
     }
-    // Un bloc par graphe, dans l'ordre de la rangée.
-    expect(bodyOf("buildChartsRow")).toContain('h("div", { class: "dash-row dash-row--charts" })');
+    // Un bloc par graphe, dans l'ordre de la rangée 1.
+    expect(bodyOf("buildChartsRow")).toContain('h("div", { class: "dash-row dash-row--trends" })');
     expect(bodyOf("buildChartsRow")).toContain(
-      "row.append(callsBlock.block, tokensBlock.block, latencyBlock.block, byKeyBlock.block)",
+      "trends.append(callsBlock.block, tokensBlock.block, latencyBlock.block)",
     );
     // La brique est résolue une fois, depuis la globale déjà chargée.
     expect(js).toContain("const charts = window.HolafCharts || null");
@@ -112,7 +112,7 @@ describe("Graphiques — la brique fait tout le tracé", () => {
     expect(body).toContain("if (!charts || typeof charts.barsStacked !== \"function\") return null");
     // `renderDashboard` n'insère que ce qui existe.
     expect(bodyOf("renderDashboard")).toContain(
-      "const blocks = [summaryHost, chartsHost, row, recentHost].filter(Boolean)",
+      "const blocks = [summaryHost, chartRows && chartRows.trends, panelsRow, bottomRow].filter(Boolean)",
     );
   });
 });
@@ -218,7 +218,9 @@ describe("Graphiques — rafraîchissement sans clignotement", () => {
     // La rangée elle-même est PERSISTANTE d'un rendu à l'autre.
     expect(js).toContain("let chartsRow = null");
     expect(bodyOf("paintCharts")).toContain("const parts = chartsRow || buildChartsRow()");
-    expect(bodyOf("paintCharts")).toContain("return parts.row");
+    // Le bloc de répartition par clé est PERSISTANT lui aussi : la rangée 2 est
+    // reconstruite autour de lui, son `<svg>` survit donc au rafraîchissement.
+    expect(bodyOf("paintCharts")).toContain("return { trends: parts.trends, byKey: parts.byKey.block }");
   });
 
   it("une frame `call` n'alimente que « Derniers appels »", () => {
@@ -229,10 +231,88 @@ describe("Graphiques — rafraîchissement sans clignotement", () => {
     }
   });
 
-  it("la rangée de graphiques est la seule rangée non élastique du tableau", () => {
-    expect(declarationsFor(".dash > .dash-row--charts")).toMatch(/flex:\s*0 0 auto/);
-    expect(declarationsFor(".dash-row--charts")).toMatch(/grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/);
+  it("les graphes occupent la rangée 1 et suivent la place réelle (aucune hauteur figée)", () => {
+    // Rangée 1 : trois colonnes égales, la plus forte des trois rangées.
+    expect(declarationsFor(".dash-row--trends")).toMatch(
+      /grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/,
+    );
+    // Le corps de la carte de graphique est une colonne flex : la place laissée
+    // par la rangée descend jusqu'à l'hôte du SVG.
+    expect(declarationsFor(".chart-card .chart-body")).toMatch(/flex:\s*1 1 auto/);
+    expect(declarationsFor(".chart-host")).toMatch(/flex:\s*1 1 auto/);
+    // ⚠️ `overflow: hidden` sur l'hôte : sans lui, la hauteur naturelle du SVG
+    // remonterait comme minimum de piste et la rangée refuserait de rétrécir.
+    expect(declarationsFor(".chart-host")).toMatch(/overflow:\s*hidden/);
     // Aucune hauteur en pixels : la carte grandit avec son SVG.
     expect(declarationsFor(".chart-card")).not.toMatch(/(^|;)\s*height:\s*\d+px/);
+  });
+
+  it("la hauteur de repère du graphique est déduite de la boîte, pas figée", () => {
+    // `fitCharts()` calcule le repère (`1000 × height`) pour ATTEINDRE une
+    // hauteur rendue cible…
+    expect(bodyOf("fitCharts")).toContain("height = Math.round((target * 1000 * 100) / width) / 100");
+    // …et retombe sur la hauteur naturelle du bloc quand la boîte est inutilisable.
+    expect(bodyOf("fitCharts")).toContain("let height = block.baseHeight");
+    // La place MESURÉE n'est utilisable que si la rangée a une hauteur IMPOSÉE
+    // (grille pondérée) ; ailleurs la cible se déduit des largeurs.
+    expect(bodyOf("fitCharts")).toContain('getComputedStyle(dash).display === "grid"');
+    expect(bodyOf("fitCharts")).toContain("target = Math.min(...boxes.map((box) => box.avail))");
+    expect(bodyOf("fitCharts")).toContain("box.block.baseHeight * box.width");
+    // Rendu complet appelé une fois les cartes dans le document (mesure).
+    expect(bodyOf("renderDashboard")).toContain("host.replaceChildren(...blocks)");
+    expect(bodyOf("renderDashboard")).toContain("scheduleFit()");
+    expect(js).toContain('window.addEventListener("resize", () => scheduleFit())');
+  });
+
+  it("les trois graphes de la rangée 1 ont la MÊME hauteur rendue", () => {
+    // Une cible COMMUNE par groupe : la carte la plus étroite donne la hauteur
+    // rendue, chaque carte en déduit SON repère — une carte deux fois plus
+    // large (sous 1600 px) n'est donc plus deux fois plus haute.
+    expect(bodyOf("chartGroups")).toContain(
+      "[chartsRow.calls, chartsRow.tokens, chartsRow.latency]",
+    );
+    const body = bodyOf("fitCharts");
+    expect(body).toContain("for (const group of chartGroups())");
+    expect(body).toContain("let target = 0");
+    expect(body).toContain("for (const { block, width } of boxes)");
+    // Aucune hauteur en pixels figée côté feuille : le corps reste élastique.
+    expect(declarationsFor(".chart-card .chart-body")).toMatch(/flex:\s*1 1 auto/);
+  });
+
+  it("aucune carte de graphique ne déborde : recalcul sur la place RÉELLE", () => {
+    // Le déclencheur est un `ResizeObserver` sur l'hôte : il voit l'apparition
+    // du bandeau de couverture, un changement de thème ou de polices, là où
+    // l'évènement `resize` de la fenêtre ne voit rien.
+    expect(js).toContain("new ResizeObserver(() => scheduleFit())");
+    expect(js).toContain("boxObserver.observe(el)");
+    expect(bodyOf("observeCharts")).toContain("observeBox(block.host)");
+    // Le bandeau de couverture est peint AVANT la mesure : il retire de la
+    // hauteur à la rangée 1, mesurer avant lui rognait le bas des graphes.
+    const render = bodyOf("renderDashboard");
+    expect(render.indexOf("paintCoverage(data.coverage)")).toBeGreaterThan(-1);
+    expect(render.indexOf("paintCoverage(data.coverage)")).toBeLessThan(
+      render.indexOf("scheduleFit()"),
+    );
+    // Le thème est aussi un déclencheur (polices ⇒ hauteurs).
+    expect(bodyOf("applyTheme")).toContain("scheduleFit()");
+    // Aucun agrandissement par transformation : une seule règle `zoom:`
+    // subsiste dans la feuille (verrouillée par ui-layout), et jamais ici.
+    expect(js).not.toContain("transform: scale");
+  });
+
+  it("la coupure de « Derniers appels » est propre (jamais de demi-ligne)", () => {
+    const body = bodyOf("fitCallsRows");
+    // Nombre ENTIER de lignes visibles, hauteur de ligne = place / n.
+    expect(body).toContain("Math.floor(room / rowHeight)");
+    expect(body).toContain('card.style.setProperty("--calls-row-h"');
+    // La hauteur posée est retirée avant chaque mesure (aucune dérive).
+    expect(body).toContain('card.style.removeProperty("--calls-row-h")');
+    // Rien n'est figé quand toutes les lignes tiennent.
+    expect(body).toContain("if (visible <= 0 || visible >= total) return");
+    // Et la feuille honore la variable, avec la hauteur naturelle en repli.
+    expect(declarationsFor(".calls-table td")).toMatch(/height:\s*var\(--calls-row-h,\s*22px\)/);
+    // Le recalcul suit les changements de place de la carte et du tableau.
+    expect(bodyOf("observeCharts")).toContain("observeBox(dashHosts.recent)");
+    expect(bodyOf("paintRecent")).toContain("scheduleFit()");
   });
 });

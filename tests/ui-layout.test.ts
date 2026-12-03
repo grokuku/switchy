@@ -154,7 +154,7 @@ describe("Mise en page — barres fixes et zone centrale défilante", () => {
     expect(content).not.toMatch(/(^|;)\s*height:\s*\d+px/);
   });
 
-  it("l'onglet Activité se répartit la hauteur : KPI naturel, cartes élastiques", async () => {
+  it("l'onglet Activité se répartit la hauteur : KPI naturel, trois rangées pondérées", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
     const panel = declarationsFor(css, "#panel-activity");
     expect(panel).toMatch(/display:\s*flex/);
@@ -165,15 +165,23 @@ describe("Mise en page — barres fixes et zone centrale défilante", () => {
     const dash = declarationsFor(css, ".dash");
     expect(dash).toMatch(/display:\s*flex/);
     expect(dash).toMatch(/flex-direction:\s*column/);
-    expect(dash).toMatch(/flex:\s*1 0 auto/);
+    // `1 1 auto` (et non `1 0 auto`) : le bloc se répartit la hauteur
+    // DISPONIBLE — indispensable pour que les poids des rangées fassent foi
+    // au lieu de la hauteur naturelle du contenu.
+    expect(dash).toMatch(/flex:\s*1 1 auto/);
     expect(dash).toMatch(/min-height:\s*0/);
     // Aucune hauteur figée : tout est relatif.
     expect(dash).not.toMatch(/(^|;)\s*height:\s*\d+px/);
 
-    // Le bandeau de KPI ne s'étire pas ; les deux bandes de cartes si.
+    // Le bandeau de KPI ne s'étire pas ; il ouvre la grille pondérée.
     expect(declarationsFor(css, ".dash > .kpi-grid")).toMatch(/flex:\s*0 0 auto/);
-    expect(declarationsFor(css, ".dash > .dash-row--top")).toMatch(/flex:\s*1\.1 0 auto/);
-    expect(declarationsFor(css, ".dash > .calls-card")).toMatch(/flex:\s*1 0 auto/);
+    expect(dash).toMatch(/grid-template-rows:\s*auto\s+minmax\(0,\s*[\d.]+fr\)/);
+
+    // Les trois rangées sont des grilles de cartes élastiques.
+    for (const row of [".dash-row--trends", ".dash-row--panels", ".dash-row--bottom"]) {
+      expect(declarationsFor(css, row), row).toMatch(/grid-template-columns:/);
+      expect(declarationsFor(css, ".dash-row"), ".dash-row").toMatch(/min-height:\s*0/);
+    }
   });
 
   it("chaque carte garde son en-tête en haut et son corps élastique", async () => {
@@ -185,16 +193,23 @@ describe("Mise en page — barres fixes et zone centrale défilante", () => {
     expect(declarationsFor(css, ".dash-body")).toMatch(/flex:\s*1 0 auto/);
   });
 
-  it("le tableau « Derniers appels » prend la hauteur et la répartit entre les lignes", async () => {
+  it("le tableau « Derniers appels » prend la hauteur disponible et défile au-delà", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
-    // Le conteneur doit être une colonne flex : un `height: 100%` sur le
-    // <table> ne serait pas résolu dans ce contexte.
+    // Le corps de la carte RÉTRÉCIT (`1 1 auto`) sous sa hauteur naturelle :
+    // c'est ce qui fait passer le débordement dans le conteneur défilant.
+    expect(declarationsFor(css, ".calls-card .dash-body")).toMatch(/flex:\s*1 1 auto/);
     const wrap = declarationsFor(css, ".calls-card .table-wrap");
     expect(wrap).toMatch(/display:\s*flex/);
-    expect(wrap).toMatch(/flex:\s*1 0 auto/);
+    expect(wrap).toMatch(/flex:\s*1 1 auto/);
+    expect(wrap).toMatch(/min-height:\s*0/);
+    // Le tableau garde son contenu et se répartit la hauteur quand il y en a :
+    // au-delà, c'est la CARTE qui défile (`overflow-y: auto`, jamais `hidden`).
+    expect(wrap).toMatch(/overflow-y:\s*auto/);
     expect(declarationsFor(css, ".calls-table")).toMatch(/flex:\s*1 0 auto/);
-    // Les 22 px des cellules restent un PLANCHER : les lignes ne s'écrasent pas.
-    expect(declarationsFor(css, ".calls-table td")).toMatch(/height:\s*22px/);
+    // Les 22 px des cellules restent un PLANCHER (repli de la variable posée par
+    // `fitCallsRows()` quand la zone n'est pas un multiple de la ligne) : les
+    // lignes ne s'écrasent jamais et la coupure reste nette.
+    expect(declarationsFor(css, ".calls-table td")).toMatch(/height:\s*var\(--calls-row-h,\s*22px\)/);
   });
 
   it("aucun `overflow: hidden` ne rogne le CONTENU de l'onglet", async () => {

@@ -635,12 +635,30 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 }
 
 #panel-activity .panel-head { margin-bottom: 7px; }
+/* En-tête de l'onglet sur UNE SEULE rangée : titre à gauche, contrôles
+   (état, sélecteur de durée, « Rafraîchir ») à droite, centrés verticalement.
+   ⚠️ Le titre n'est JAMAIS rogné : `flex-wrap` renvoie le groupe de contrôles
+   à la ligne suivante quand la place manque, au lieu de comprimer ou de
+   tronquer le titre. Pas de `overflow: hidden` ici (le titre resterait
+   coupé en silence). */
 #panel-activity > .panel-head {
   flex: 0 0 auto;
   min-height: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
-#panel-activity .panel-head h2 { font-size: 20px; }
-#panel-activity .panel-hint { font-size: 10.5px; max-width: 1100px; }
+#panel-activity .panel-head-text {
+  /* Le titre garde sa largeur naturelle : c'est le groupe de contrôles qui
+     cède la place (retour à la ligne), jamais l'inverse. */
+  flex: 0 0 auto;
+  min-width: 0;
+}
+#panel-activity .panel-head h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.15;
+}
 #panel-activity .panel-head-actions .btn {
   padding: 4px 9px;
   font-size: 10px;
@@ -702,16 +720,15 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 }
 
 .dash {
-  /* Colonne flex : le bandeau de KPI garde sa hauteur NATURELLE, puis la
-     rangée des trois cartes et la carte « Derniers appels » se partagent la
-     hauteur restante dans un rapport 1.1 : 1 (les trois cartes nettement plus
-     hautes, comme la maquette).
-     `flex: <grow> 0 auto` = « prends le surplus, mais ne rétrécis JAMAIS sous
-     ta hauteur naturelle » : aucune hauteur en pixels, et sur un écran trop
-     court c'est la PAGE qui défile — aucune carte n'est rognée ni masquée. */
+  /* Colonne flex : le bandeau de KPI garde sa hauteur NATURELLE, puis les
+     RANGÉES DE CARTES se partagent la hauteur restante (voir leurs poids).
+     `flex: 1 1 auto` + `min-height: 0` : le bloc se répartit exactement la
+     hauteur disponible, sans jamais la déborder ; s'il ne peut pas descendre
+     plus bas (écran court), c'est `.content` qui défile — aucune carte n'est
+     rognée. */
   display: flex;
   flex-direction: column;
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   min-height: 0;
   gap: 8px;
   width: 100%;
@@ -722,38 +739,68 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   flex: 0 0 auto;
 }
 
-/* Rangée des quatre graphiques : hauteur NATURELLE (elle ne s'étire pas) —
-   c'est ce qui laisse les cartes de la rangée suivante absorber le surplus. */
-.dash > .dash-row--charts {
-  flex: 0 0 auto;
-  min-height: 0;
-}
-
-.dash > .dash-row--top {
-  flex: 1.1 0 auto;
-  min-height: 0;
-}
-
-.dash > .calls-card {
-  flex: 1 0 auto;
-  min-height: 0;
-}
-
-/* Variante A : trois bandes fonctionnelles, puis les appels pleine largeur. */
+/* Rangées : la hauteur est portée par la MISE EN PAGE, jamais par une valeur
+   en pixels. Chaque rangée est une grille de cartes ; `min-height: 0` est
+   indispensable pour qu'un enfant puisse rétrécir sous sa hauteur naturelle
+   (c'est la carte « Derniers appels » qui absorbe la contrainte, et son
+   tableau qui défile en interne). */
 .dash-row {
   display: grid;
   gap: 8px;
   min-width: 0;
+  min-height: 0;
 }
 
-.dash-row--top {
-  grid-template-columns: 1.05fr 1.12fr 1.35fr;
+/* Rangée 1 — les trois séries temporelles, à parts ÉGALES. `minmax(0, 1fr)`
+   (et non `1fr`) : sans le minimum nul, une piste refuse de descendre sous la
+   largeur MINIMALE de son contenu et la rangée déborde horizontalement. */
+.dash-row--trends {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-/* Quatre graphiques côte à côte sur la largeur de référence (1920 px CSS, la
-   même que 2560×1440 après zoom) ; deux puis une colonne en dessous. */
-.dash-row--charts {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+/* Rangée 2 — répartition par clé · synthèse de la période · tokens. */
+.dash-row--panels {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* Rangée 3 — direct (1/3) · derniers appels (2/3). Décision mesurée : à parts
+   égales « En ce moment » serait trouée de vide (ses lignes sont serrées en
+   haut) et le tableau des appels serait étouffé. */
+.dash-row--bottom {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+/* ═══ Répartition VERTICALE de référence (≥ 1920×1080) ═══════════════════
+   Au-delà du FullHD le panneau est zoomé pour retrouver EXACTEMENT une mise
+   en page de 1920×1080 en px CSS : les poids ci-dessous valent donc pour les
+   deux cas. Les TROIS rangées reçoivent un poids explicite, volontairement
+   décroissant :
+     – rangée 1 (graphes) : la plus forte — c'est elle qui doit grossir ;
+     – rangée 2 (chiffres) : moyenne, et son minimum `min-content` interdit
+       aux sous-tableaux (« 24 h », « Tokens ») de s'écraser ;
+     – rangée 3 (direct + appels) : la plus faible, minimum ZÉRO assumé — son
+       tableau défile en interne (demande utilisateur), donc elle absorbe la
+       contrainte sans rien rogner. */
+@media (min-width: 1920px) and (min-height: 1080px) {
+  /* Le panneau passe de `1 0 auto` à `1 1 auto` : sa hauteur devient DÉFINIE
+     (exactement celle de la zone de contenu). C'est la CONDITION pour que les
+     `fr` des trois rangées soient résolues contre une hauteur connue — avec
+     une hauteur indéfinie, une piste `fr` retombe sur la taille de son
+     contenu et la grille ne peut plus rien répartir. Le panneau reste
+     `min-height: 0` : si le minimum des rangées dépassait la place, c'est
+     `.content` qui défile, jamais une carte qui est rognée. */
+  #panel-activity {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .dash {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1.4fr) minmax(min-content, 1.1fr) minmax(0, 1fr);
+  }
+
+  .dash > .kpi-grid { min-width: 0; }
 }
 
 /* ── Cartes de graphique ─────────────────────────────────────────────── */
@@ -778,15 +825,27 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
 .chart-card .chart-body {
   padding: 4px 7px 2px;
+  /* Colonne flex : la place laissée par la rangée descend jusqu'à l'hôte du
+     `<svg>`, qui la remplit (sa hauteur de repère est recalculée par
+     `fitCharts()` — aucune hauteur en pixels ici). */
+  display: flex;
+  flex-direction: column;
   gap: 0;
-  /* Le SVG de la brique porte sa propre échelle (`viewBox` + `height:auto`) :
-     il n'a pas besoin d'être étiré, seulement d'être à la largeur de la carte. */
-  align-content: start;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .chart-host {
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  /* `overflow: hidden` sur l'hôte est ce qui autorise la rangée à RÉTRÉCIR :
+     sans lui, la hauteur naturelle du `<svg>` remonterait comme taille
+     minimale de la piste et la rangée refuserait de descendre (mesuré :
+     682 px au lieu de 472). Rien n'est jamais rogné en pratique — la hauteur
+     de repère du graphique est recalculée pour remplir exactement cette
+     boîte (voir `fitCharts`). */
+  overflow: hidden;
 }
 
 .chart-host[hidden] { display: none; }
@@ -1184,7 +1243,12 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 }
 
 .calls-table td {
-  height: 22px;
+  /* Hauteur NATURELLE des lignes ; `fitCallsRows()` (app.js) impose
+     `--calls-row-h` sur la carte quand la zone défilante n'est pas un multiple
+     de cette hauteur : `n` lignes entières se partagent alors exactement la
+     place disponible, et la ligne suivante commence pile au bord (plus de
+     demi-ligne coupée sous le dernier filet). */
+  height: var(--calls-row-h, 22px);
   line-height: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1201,23 +1265,41 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 /* « Derniers appels » remplit sa bande : le corps de la carte devient une
    colonne flex, le conteneur du tableau aussi, et le `<table>` est l'élément
    ÉLASTIQUE de cette colonne — il prend donc la hauteur restante, et les
-   LIGNES se la répartissent (34 px à 1920×1080 au lieu de 23 px à l'arrêt).
-   C'est ce qui reproduit la maquette (lignes un peu plus hautes) sans figer
-   un seul pixel. `height: 22px` sur les cellules reste un PLANCHER : les
-   lignes ne s'écrasent jamais. Aucun `overflow` vertical n'est posé ici : si
-   la place manque, c'est la PAGE qui défile, pas le tableau qui se rogne. */
+   LIGNES se la répartissent quand il y a de la place. `height: 22px` sur les
+   cellules reste un PLANCHER : les lignes ne s'écrasent jamais.
+   ⚠️ Quand la place manque, c'est la CARTE qui défile en interne
+   (`overflow-y: auto` sur le conteneur du tableau, `min-height: 0` dans toute
+   la chaîne) et non la page : décision utilisateur explicite — la carte ne
+   prend plus la hauteur de ses douze lignes, elle prend celle que la rangée
+   lui donne et laisse voir sept à huit lignes, les suivantes au défilement. */
 .calls-card .dash-body {
   display: flex;
   flex-direction: column;
+  /* `1 1 auto` (et non le `1 0 auto` générique) : le corps RÉTRÉCIT sous sa
+     hauteur naturelle, c'est ce qui fait passer le débordement dans le
+     conteneur défilant au lieu de déborder de la carte. */
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .calls-card .table-wrap {
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   min-height: 0;
+  overflow-y: auto;
   /* Colonne flex : rend la hauteur du conteneur EXPLOITABLE par le tableau
      (un `height: 100%` sur le <table> ne serait pas résolu ici). */
   display: flex;
   flex-direction: column;
+}
+
+/* En-têtes collés en haut de la zone qui défile : les lignes passent dessous
+   sans se mêler à leurs titres. Fond OPAQUE (le fond de carte est translucide,
+   il laisserait lire les lignes au travers). */
+.calls-card .calls-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--switchy-bg-raised);
 }
 
 .calls-table {
@@ -2787,18 +2869,33 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   word-break: break-word;
 }
 
-/* La variante A reste sur deux colonnes à ~900 px ; Tokens prend toute la
-   largeur de la seconde rangée. */
+/* Sous le FullHD, le défilement vertical de `.content` est accepté : la grille
+   repasse d'abord à deux colonnes (rangée 2), puis à une seule. */
+@media (max-width: 1599px) {
+  /* Sous 1600 px : la grille repasse à DEUX colonnes, les rangées 1 et 2
+     gardant leur troisième carte en pleine largeur.
+     Justification MESURÉE — le `<svg>` de la brique est FLUIDE : sa police
+     d'axe (10 unités sur un viewBox de 1000) vaut 10 × largeur/1000. À 1440 px,
+     trois colonnes donneraient 456 px de carte → des étiquettes de 4,6 px
+     (illisibles), alors que deux colonnes en donnent 682 → 6,8 px, soit
+     exactement l'échelle de la référence 2560×1440 (6,2 px). C'est le seuil où
+     la lisibilité des axes décroche. */
+  .dash-row--trends,
+  .dash-row--panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Le troisième élément passe pleine largeur : aucune carte orpheline
+     coincée sur une demi-colonne. */
+  .dash-row--trends > :nth-child(3),
+  .dash-row--panels > :nth-child(3) { grid-column: 1 / -1; }
+
+  /* Rangée 3 : le 1/3–2/3 est CONSERVÉ (à 1440 px il donne 458 px au direct et
+     916 px aux appels — les six colonnes du tableau tiennent). */
+}
+
 @media (max-width: 1000px) {
   .kpi-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .kpi:nth-child(4) { border-right: 0; }
   .kpi:nth-child(-n+4) { border-bottom: 1px solid var(--switchy-line); }
 
-  .dash-row--top { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .tokens-card { grid-column: 1 / -1; }
-  /* Deux graphiques par ligne : à cette largeur un graphique garde ses axes
-     lisibles (le SVG est fluide, il rétrécit AVEC sa carte). */
-  .dash-row--charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tokens-card .token-summary {
     display: grid;
     grid-template-columns: 30% 70%;
@@ -2814,9 +2911,14 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   .kpi:nth-child(even) { border-right: 0; }
   .kpi:nth-last-child(-n+2) { border-bottom: 0; }
 
-  .dash-row--top { grid-template-columns: minmax(0, 1fr); }
-  .dash-row--charts { grid-template-columns: minmax(0, 1fr); }
-  .tokens-card { grid-column: auto; }
+  /* Une seule colonne : chaque carte pleine largeur, dans l'ordre des rangées. */
+  .dash-row--trends,
+  .dash-row--panels { grid-template-columns: minmax(0, 1fr); }
+  .dash-row--trends > :nth-child(3),
+  .dash-row--panels > :nth-child(3) { grid-column: auto; }
+  /* Rangée 3 : côte à côte impossible à cette largeur (le direct à 1/3 serait
+     illisible, les appels à 2/3 rognés) — empilée pleine largeur. */
+  .dash-row--bottom { grid-template-columns: minmax(0, 1fr); }
   .tokens-card .token-summary { display: block; }
   .tokens-card .token-total { padding: 4px 0 5px; }
   .tokens-card .token-split { padding: 0 0 2px; }

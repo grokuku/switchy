@@ -26,7 +26,19 @@
  * Écriture en AJOUT (`append`), fichier 0600, répertoire 0700, réécriture de
  * compaction via tmp + rename — même pattern que les autres magasins.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, chmodSync, statSync } from "fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  writeFileSync,
+  chmodSync,
+  statSync,
+} from "fs";
 import { randomUUID } from "node:crypto";
 import path from "path";
 import { getCallsLogFile, getCallsLogMaxEntries, getCallsLogMode, getCallsLogRetentionDays } from "../config.js";
@@ -222,6 +234,30 @@ function countLines(file: string): number {
   }
 }
 
+/**
+ * Lit au plus `maxBytes` octets en TÊTE du journal (les entrées y sont dans
+ * l'ordre chronologique croissant : la première est la plus ANCIENNE).
+ * Sert au court-circuit de compaction : une ligne tronquée ne parviendra pas à
+ * se parser, ce qui renvoie la décision à une compaction complète.
+ */
+function readHead(file: string, maxBytes = 65_536): string | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(file, "r");
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const read = readSync(fd, buf, 0, maxBytes, 0);
+    return buf.subarray(0, read).toString("utf-8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
 function parseLine(line: string): CallLogEntry | null {
   const trimmed = line.trim();
   if (trimmed === "") return null;
@@ -302,10 +338,64 @@ export interface CompactResult {
 }
 
 /**
+ * Répond « y a-t-il quelque chose à purger ? » SANS réécrire le journal.
+ *
+ * Coût : une lecture de TÊTE (≤ 64 Kio) + UN `JSON.parse` (première entrée, la
+ * plus ancienne), et le compteur de lignes déjà tenu en mémoire. Aucune
+ * sérialisation du journal, contrairement à la compaction complète.
+ *
+ * Renvoie le résultat « rien à faire » quand la purge ne supprimerait aucune
+ * ligne, sinon `null` : la compaction complète reprend alors la main et le
+ * comportement est EXACTEMENT celui d'avant (mêmes seuils, même marge de 5 %).
+ *
+ * On renvoie aussi `null` dès que la décision ne peut pas être prise de façon
+ * sûre (tête illisible, première ligne non parsable ou horodatage invalide) :
+ * la compaction complète, elle, supprimerait cette ligne — mieux vaut payer la
+ * compaction que changer le résultat.
+ */
+function nothingToPurge(file: string, now: number): CompactResult | null {
+  const max = getCallsLogMaxEntries();
+  const retentionDays = getCallsLogRetentionDays();
+
+  let count = lineCount;
+  if (count === null) {
+    count = countLines(file);
+    lineCount = count;
+  }
+  if (count === 0) return { before: 0, after: 0, removed: 0 };
+
+  // Borne par NOMBRE : au-delà de `max`, le `slice` va bien retirer des lignes.
+  if (max > 0 && count > max) return null;
+
+  // Purge par ÂGE : le journal est chronologique, la première entrée est la
+  // plus ancienne. Si elle est encore dans la fenêtre, aucune autre ne peut
+  // être expirée (une horloge qui recule est traitée par la compaction
+  // déclenchée à la borne par NOMBRE, jamais par ce court-circuit).
+  if (retentionDays > 0) {
+    const head = readHead(file);
+    if (head === null) return null;
+    const newlineAt = head.indexOf("\n");
+    const firstRaw = (newlineAt >= 0 ? head.slice(0, newlineAt) : head).trim();
+    if (firstRaw === "") return null;
+    const first = parseLine(firstRaw);
+    const ts = first && typeof first.ts === "string" ? Date.parse(first.ts) : Number.NaN;
+    if (!Number.isFinite(ts)) return null;
+    if (ts < now - retentionDays * 86_400_000) return null;
+  }
+
+  return { before: count, after: count, removed: 0 };
+}
+
+/**
  * Compacte le journal : purge les entrées plus vieilles que la rétention et ne
  * garde que les dernières (marge interne de 5 % pour ne pas réécrire à chaque
  * écriture). Réécriture atomique. Appelée par `logCall` au franchissement de la
  * borne, par le timer de rétention, et directement par les tests.
+ *
+ * ⚠️ Quand la purge ne supprimerait AUCUNE ligne (cas NORMAL du timer horaire
+ * avec une rétention longue), la fonction retourne sans lire ni réécrire le
+ * journal : c'est `nothingToPurge` qui tranche, pour quelques dizaines de
+ * microsecondes au lieu de dizaines de millisecondes de boucle bloquée.
  */
 export function compactCallsLog(now: number = Date.now()): CompactResult {
   const file = getCallsLogFile();
@@ -315,6 +405,13 @@ export function compactCallsLog(now: number = Date.now()): CompactResult {
       entriesCache = null;
       return { before: 0, after: 0, removed: 0 };
     }
+    // ⚠️ COURT-CIRCUIT : s'il n'y a RIEN à purger (aucune entrée hors rétention
+    // et pas plus de `max` entrées), on ne lit pas le journal en entier et on
+    // ne le réécrit pas. Le fichier garde donc son `mtime` ET son `ino` : le
+    // cache de lecture (`entriesCache`, validé par `mtime` + taille à CHAQUE
+    // lecture) reste cohérent, puisque le contenu n'a pas bougé d'un octet.
+    const nothing = nothingToPurge(file, now);
+    if (nothing) return nothing;
     const lines = readFileSync(file, "utf-8").split("\n");
     const entries: { line: string; ts: number }[] = [];
     for (const line of lines) {
