@@ -856,6 +856,11 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  /* Contenant de la légende et de l'infobulle de la brique : toutes deux sont
+     en HTML ABSOLU dans l'hôte. On le positionne NOUS-MÊMES pour que leur
+     ancrage ne dépende pas de la présence de `tooltip` (la brique ne pose sa
+     propre classe de positionnement que sur un hôte `static`). */
+  position: relative;
   /* `overflow: hidden` sur l'hôte est ce qui autorise la rangée à RÉTRÉCIR :
      sans lui, la hauteur naturelle du `<svg>` remonterait comme taille
      minimale de la piste et la rangée refuserait de descendre (mesuré :
@@ -866,6 +871,14 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 }
 
 .chart-host[hidden] { display: none; }
+
+/* L'anneau de focus de l'infobulle (elle est atteignable au clavier : `Tab`,
+   flèches, `Échap`) : la brique ne le pose que sur l'hôte qu'elle a elle-même
+   positionné, or `.chart-host` l'est déjà. Reproduit à l'identique. */
+.chart-host:focus-visible {
+  outline: 2px solid var(--hc-focus-ring, var(--holaf-accent, #f29a2d));
+  outline-offset: 2px;
+}
 
 .chart-empty {
   margin: 0;
@@ -879,43 +892,25 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   color: var(--switchy-text);
 }
 
-/* Légende composée par l'hôte (la brique n'en dessine pas). */
-.chart-legend {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 3px 8px;
+/* LÉGENDE : celle de la brique `holaf-charts` (`legend: true`), un
+   `<div class="holaf-chart__legend">` en HTML DANS `.chart-host`, servi par
+   `vendor/holaf/holaf-charts.css`. L'hôte ne compose plus aucune légende.
+
+   ⚠️ Elle est SORTIE DU FLUX (ancrée en bas de l'hôte) : laissée en flux, sa
+   hauteur s'ajoutait à la taille intrinsèque de la carte et la rangée 2
+   (`minmax(min-content, 1.1fr)`) la reprenait à la rangée 1 — mesuré : les
+   hauteurs des trois `<svg>` de la rangée 1 dérivaient de 6 px toutes les
+   1,5 s (boucle `ResizeObserver` → `fitCharts` auto-entretenue). Hors flux,
+   la mise en page est IDENTIQUE à celle d'avant la légende.
+   La place qu'elle occupe est retirée de la hauteur de repère du tracé par
+   `fitCharts()` (voir public/app.js) : les deux ne se chevauchent jamais. */
+.chart-host > .holaf-chart__legend {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
   margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: 9px;
-  color: var(--switchy-text-muted);
-  font-variant-numeric: tabular-nums;
 }
-
-.chart-legend__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
-
-.chart-legend__swatch {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  border-radius: 2px;
-  /* `--swatch` est posée par l'hôte avec `HolafCharts.toneColor()` (même
-     chaîne de repli que la brique) ; la classe fournit le repli si les styles
-     en ligne sont bloqués. */
-  background: var(--swatch, var(--switchy-text-muted));
-}
-
-.chart-legend__swatch--ok { --swatch: var(--switchy-ok); }
-.chart-legend__swatch--warn { --swatch: var(--switchy-warn); }
-.chart-legend__swatch--danger { --swatch: var(--switchy-danger); }
-.chart-legend__swatch--accent { --swatch: var(--switchy-accent); }
 
 .dash-block {
   /* Colonne flex : en-tête en haut, corps élastique, note de bas de carte en

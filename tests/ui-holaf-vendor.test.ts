@@ -67,18 +67,66 @@ describe("vendor holaf — briques servies", () => {
     expect(res.text).toContain(".holaf-chart__caption");
   });
 
-  it("holaf-charts.js : 4 constructeurs exportés et version 0.1.0 (surface réellement utilisable)", async () => {
+  it("holaf-charts.js : 5 constructeurs exportés et version 0.5.0 (surface réellement utilisable)", async () => {
     const { HolafCharts } = (await import(
       "../public/vendor/holaf/holaf-charts.js"
     )) as { HolafCharts: Record<string, unknown> };
-    expect(HolafCharts.version).toBe("0.1.0");
-    for (const name of ["barsStacked", "stackedArea", "lines", "hbars"]) {
+    // 0.5.0 = ALIGNEMENT de version : l'hôte n'utilise aucune de ses options
+    // nouvelles (légende latérale, area/points/smooth). Le pin garantit que la
+    // copie vendorisée est bien la version annoncée par le manifeste.
+    expect(HolafCharts.version).toBe("0.5.0");
+    // `pie` (0.2.0) n'est pas utilisée par Switchy, mais elle fait partie de la
+    // surface installée : la vérifier attrape une copie tronquée/partielle.
+    for (const name of ["barsStacked", "stackedArea", "lines", "hbars", "pie"]) {
       expect(typeof HolafCharts[name]).toBe("function");
     }
     // Mode « CSS externe » : getCss() alimente le fichier servi ci-dessus.
     expect(typeof HolafCharts.getCss).toBe("function");
     expect(typeof HolafCharts.configure).toBe("function");
     expect(String((HolafCharts.getCss as () => string)())).toContain(".holaf-chart {");
+  });
+
+  it("holaf-charts.js 0.5.0 : infobulle ancrée en px LOCAUX (ratio de taille, jamais px écran)", async () => {
+    // Régression visée : la 0.3.0 écrivait dans style.left/style.top les px
+    // ÉCRAN de getBoundingClientRect() (lui inclut le `zoom` CSS de
+    // #panel-activity) → décalage mesuré de +97 à +204 px et panneau hors carte
+    // jusqu'à +160 px. Depuis la 0.4.0 (correctif CONSERVÉ en 0.5.0, prouvé
+    // ci-dessous) la conversion se fait par RAPPORT DE TAILLE et borne en px
+    // locaux. Ces gardes statiques attrapent un retour en arrière même si la
+    // version est montée sans le correctif.
+    const src = await readFile(
+      new URL("../public/vendor/holaf/holaf-charts.js", import.meta.url),
+      "utf8",
+    );
+    const start = src.indexOf("function placeTooltip(");
+    expect(start).toBeGreaterThan(-1);
+    const open = src.indexOf("{", start);
+    let depth = 0;
+    let end = open;
+    for (let i = open; i < src.length; i++) {
+      if (src[i] === "{") depth++;
+      else if (src[i] === "}") {
+        depth--;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    const place = src.slice(start, end);
+    expect(place).not.toBe("");
+    // Conversion explicite px écran → px locaux : rw/ow et rh/oh.
+    expect(place).toMatch(/const rw = [^;\n]*r\.width/);
+    expect(place).toMatch(/const ow = container\.offsetWidth/);
+    expect(place).toMatch(/scaleX = [^;\n]*rw \/ ow/);
+    expect(place).toMatch(/scaleY = [^;\n]*rh \/ oh/);
+    // Le clamp est calculé en px locaux : tailles prises par offset*, pas par
+    // getBoundingClientRect() sur le panneau.
+    expect(place).toContain("tooltipEl.offsetWidth");
+    expect(place).toContain("tooltipEl.offsetHeight");
+    expect(place).toContain("W - tw");
+    expect(place).toContain("H - th");
+    expect(place).not.toMatch(/tooltipEl\.getBoundingClientRect/);
   });
 
   it("GET /vendor/holaf/holaf-manifest.json → 200 (6 briques aux versions pinnées)", async () => {
@@ -91,7 +139,7 @@ describe("vendor holaf — briques servies", () => {
       modal: "0.7.0",
       toast: "0.8.0",
       fetch: "0.2.0",
-      charts: "0.1.0",
+      charts: "0.5.0",
     });
   });
 });
@@ -149,6 +197,17 @@ describe("vendor holaf — manifeste & empreintes pinnées", () => {
     expect(chartsCss).toContain(".holaf-chart {");
     expect(chartsCss).not.toContain("<style");
     expect(chartsCss).not.toContain("@layer");
+    // 0.2.0 → 0.5.0 : légende et infobulle sont servies par ce CSS extrait
+    // (elles vivent en HTML dans le conteneur). Leur absence = extraction
+    // oubliée après un upgrade de la brique.
+    expect(chartsCss).toContain(".holaf-chart__legend-item");
+    expect(chartsCss).toContain(".holaf-chart__tooltip {");
+    // 0.5.0 : la colonne de légende latérale RÉSERVE sa gouttière de barre de
+    // défilement (sinon le <svg> rétrécit après la mesure de police). Switchy
+    // n'utilise pas cette position, mais ce marqueur prouve que le CSS servi a
+    // bien été RÉ-EXTRAIT depuis la 0.5.0 et non laissé en 0.4.0.
+    expect(chartsCss).toContain("scrollbar-gutter: stable");
+    expect(chartsCss).toContain(".holaf-chart-host--legend-side");
   });
 });
 

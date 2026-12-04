@@ -13,7 +13,10 @@
  *   4. chaque graphique a un état vide ÉCRIT (pas un cadre blanc muet) et un
  *      bandeau de couverture conditionné par `coverage.complete` ;
  *   5. le rafraîchissement passe par `handle.update()` : les `<svg>` survivent
- *      au poll de 30 s (aucun clignotement) et une frame `call` n'y touche pas.
+ *      au poll de 30 s (aucun clignotement) et une frame `call` n'y touche pas ;
+ *   6. la légende, l'infobulle et la taille de texte viennent de la BRIQUE
+ *      (holaf-charts 0.5.0 : `legend`, `tooltip`, `fontSizePx` — l'hôte ne
+ *      recompose plus de légende à la main.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import request from "supertest";
@@ -99,7 +102,7 @@ describe("Graphiques — la brique fait tout le tracé", () => {
     // Un seul `createElementNS` subsiste : l'utilitaire `svgEl` de la
     // sparkline EXISTANTE de la carte « En ce moment » (hors périmètre).
     expect((codeOnly().match(/createElementNS/g) ?? [])).toHaveLength(1);
-    for (const name of ["paintCharts", "paintChart", "chartBlock", "buildChartsRow", "legendItem"]) {
+    for (const name of ["paintCharts", "paintChart", "chartBlock", "buildChartsRow"]) {
       const body = bodyOf(name);
       expect(body, name).not.toContain("createElementNS");
       expect(body, name).not.toContain("svgEl(");
@@ -162,7 +165,7 @@ describe("Graphiques — état vide, légende et unités", () => {
     expect(state).toContain('"Aucune donnée sur cette période."');
     expect(state).toContain('"Rien à représenter sur cette période."');
     const paint = bodyOf("paintChart");
-    expect(paint).toContain("const state = seriesState(legend)");
+    expect(paint).toContain("const state = seriesState(series)");
     expect(paint).toContain("block.empty.textContent = state");
     expect(paint).toContain("block.empty.hidden = state === null");
     expect(paint).toContain("block.host.hidden = state !== null");
@@ -170,14 +173,37 @@ describe("Graphiques — état vide, légende et unités", () => {
     expect(declarationsFor(".chart-host[hidden]")).toMatch(/display:\s*none/);
   });
 
-  it("la légende est composée par l'hôte avec les couleurs de la brique", () => {
-    const item = bodyOf("legendItem");
-    expect(item).toContain("charts.toneColor(tone)");
-    expect(item).toContain('swatch.style.setProperty("--swatch"');
-    // Chaque graphique déclare ses séries ET sa légende depuis la même liste.
-    expect(bodyOf("paintChart")).toContain("legend.map((entry) => legendItem(entry.name, entry.tone, seriesTotal(entry.values)))");
-    expect(declarationsFor(".chart-legend__swatch--ok")).toMatch(/--swatch:\s*var\(--switchy-ok\)/);
-    expect(declarationsFor(".chart-legend__swatch--danger")).toMatch(/--swatch:\s*var\(--switchy-danger\)/);
+  it("la légende est celle de la brique : `legend: true` sur les quatre graphes", () => {
+    // Une SEULE déclaration d'options, partagée : impossible d'en oublier un.
+    expect(bodyOf("paintCharts")).toContain(
+      "const chartOptions = { fontSizePx: 11, legend: true, tooltip: true }",
+    );
+    const spreads = bodyOf("paintCharts").match(/\.\.\.chartOptions,/g) ?? [];
+    expect(spreads).toHaveLength(4);
+    // Chaque spec de la rangée porte bien les options communes (ordre 1→4).
+    for (const ctor of ["barsStacked", "stackedArea", "lines", "hbars"]) {
+      const call = new RegExp(`paintChart\\(parts\\.\\w+, "${ctor}", \\w+, \\{\\s*\\.\\.\\.chartOptions,`);
+      expect(bodyOf("paintCharts")).toMatch(call);
+    }
+    // Le CSS de la brique (servi par `<link>`) porte la légende et l'infobulle :
+    // elles vivent en HTML dans le conteneur, JAMAIS dans le `<svg>`.
+    expect(html).toContain('href="vendor/holaf/holaf-charts.css"');
+    // ⚠️ La hauteur de la légende est déduite de la boîte de l'hôte : sans cela,
+    // le `<svg>` (dont la hauteur de repère est calculée pour remplir l'hôte)
+    // la pousserait sous le bord et `overflow: hidden` la rognerait.
+    expect(bodyOf("fitCharts")).toContain('querySelector(".holaf-chart__legend")');
+    expect(bodyOf("fitCharts")).toContain("const avail = rect.height / zoomFactor - legendHeight");
+  });
+
+  it("n'a plus AUCUNE légende maison (ni balisage, ni fonction, ni CSS)", () => {
+    // La brique en fournit une depuis 0.2.0 : la doubler était redondant.
+    expect(codeOnly()).not.toContain("chart-legend");
+    expect(codeOnly()).not.toContain("legendItem");
+    expect(codeOnly()).not.toContain("seriesTotal");
+    expect(css).not.toContain(".chart-legend");
+    // `chartBlock` ne crée plus que le titre : aucune liste dans l'en-tête.
+    expect(bodyOf("chartBlock")).not.toContain('h("ul"');
+    expect(bodyOf("chartBlock")).toContain('return { block, titleEl, host, empty, handle: null, title }');
   });
 
   it("chaque graphique porte un titre avec sa période et son unité", () => {

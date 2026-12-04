@@ -3690,17 +3690,19 @@ import {
   }
 
   /**
-   * Un bloc de la rangée : en-tête (titre + période + légende), corps avec le
-   * conteneur du `<svg>` ET son état vide écrit.
+   * Un bloc de la rangée : en-tête (titre + période), corps avec le conteneur
+   * du `<svg>` ET son état vide écrit.
+   *
+   * ⚠️ Aucune légende n'est composée ici : la brique en fournit une depuis
+   * 0.2.0 (`legend: true`) qu'elle rend en HTML DANS le conteneur, sous le
+   * `<svg>` — c'est elle qui porte les noms et les pastilles aux couleurs
+   * exactement peintes.
    */
   function chartBlock(title) {
     const block = h("section", { class: "dash-block card chart-card" });
     const head = h("div", { class: "card-h" });
     const titleEl = h("h3", { class: "dash-title" });
     head.append(titleEl);
-    // La brique ne dessine PAS de légende : l'hôte la compose (noms + couleurs).
-    const legend = h("ul", { class: "chart-legend", attrs: { "aria-label": "Légende" } });
-    head.append(legend);
     block.append(head);
 
     const body = h("div", { class: "dash-body chart-body" });
@@ -3710,7 +3712,7 @@ import {
     body.append(host);
     body.append(empty);
     block.append(body);
-    return { block, titleEl, legend, host, empty, handle: null, title };
+    return { block, titleEl, host, empty, handle: null, title };
   }
 
   /**
@@ -3738,61 +3740,30 @@ import {
     return numbers > 0 ? "Rien à représenter sur cette période." : "Aucune donnée sur cette période.";
   }
 
-  /** Total d'une série : somme des seules valeurs CONNUES (`null` si aucune). */
-  function seriesTotal(values) {
-    let sum = null;
-    for (const value of values) {
-      if (value === null || value === undefined) continue;
-      sum = (sum || 0) + value;
-    }
-    return sum;
-  }
-
   /**
-   * Composante de la légende : pastille à la couleur EXACTE de la brique
-   * (`toneColor` = `var(--hc-…, var(--holaf-…, <hex>))`) + nom + total.
-   * La classe porte le même repli : si les styles en ligne sont bloqués par un
-   * futur CSP, la pastille reste visible.
-   */
-  function legendItem(name, tone, total) {
-    const item = h("li", { class: "chart-legend__item" });
-    const swatch = h("span", {
-      class: `chart-legend__swatch chart-legend__swatch--${tone}`,
-      attrs: { "aria-hidden": "true" },
-    });
-    if (charts && typeof charts.toneColor === "function") {
-      swatch.style.setProperty("--swatch", charts.toneColor(tone));
-    }
-    item.append(swatch);
-    item.append(document.createTextNode(`${name} ${formatCompact(total)}`));
-    return item;
-  }
-
-  /**
-   * Met à jour un bloc de graphique : titre + période, légende, état vide puis
-   * données. `handle.update()` re-rend le MÊME `<svg>` (aucun clignotement).
+   * Met à jour un bloc de graphique : titre + période, état vide puis données.
+   * `handle.update()` re-rend le MÊME `<svg>` (aucun clignotement).
    *
    * @param block  bloc rendu par `chartBlock()`
    * @param type   `barsStacked` | `stackedArea` | `lines` | `hbars`
-   * @param legend séries composant la légende (`[{name, tone, values}]`)
+   * @param series séries du bloc (`[{name, tone, values}]`) : elles décident de
+   *               l'état vide, de la légende et de l'infobulle de la brique
    * @param spec   options passées à la brique (labels / series / values…)
    */
-  function paintChart(block, type, legend, spec, baseHeight) {
+  function paintChart(block, type, series, spec, baseHeight) {
     // Trace du dernier rendu : `fitCharts()` rejoue la MÊME recette avec une
     // autre hauteur de repère (aucune donnée n'est recalculée ici).
     // `baseHeight` = hauteur NATURELLE du bloc (celle du rendu hors grille
     // pondérée), mémorisée pour pouvoir y revenir si la fenêtre rétrécit.
     block.type = type;
-    block.legendData = legend;
+    block.seriesData = series;
     block.baseHeight = typeof baseHeight === "number" ? baseHeight : spec.height;
     block.spec = spec;
     block.titleEl.replaceChildren(
       document.createTextNode(`${block.title} · `),
       h("b", { class: "chart-period", text: periodLabel() }),
     );
-    block.legend.replaceChildren(...legend.map((entry) => legendItem(entry.name, entry.tone, seriesTotal(entry.values))));
-
-    const state = seriesState(legend);
+    const state = seriesState(series);
     block.empty.textContent = state || "";
     block.empty.hidden = state === null;
     block.host.hidden = state !== null;
@@ -3870,7 +3841,17 @@ import {
         // pixel près (mesuré : débordement nul dans les deux thèmes).
         const rect = block.host.getBoundingClientRect();
         const width = rect.width / zoomFactor;
-        const avail = rect.height / zoomFactor;
+        // La LÉGENDE de la brique vit en HTML ABSOLU dans l'hôte, ancrée en bas
+        // (voir `.chart-host > .holaf-chart__legend`) : elle ne prend donc pas
+        // de place dans le flux, mais elle en occupe une à l'écran. On réserve
+        // sa hauteur au bas de la boîte pour que le tracé et elle ne se
+        // chevauchent jamais. `offsetHeight` est en px LOCAUX (il ne suit pas
+        // le `zoom` du panneau, contrairement à `getBoundingClientRect`) :
+        // exactement l'unité de `width` et de `avail`.
+        const legendEl = block.host.querySelector(".holaf-chart__legend");
+        const legendHeight = legendEl ? legendEl.offsetHeight : 0;
+        // Hauteur de tracé RÉELLEMENT libre : la boîte de l'hôte moins la légende.
+        const avail = rect.height / zoomFactor - legendHeight;
         // Boîte inexploitable (onglet masqué, carte vide, réduction à zéro).
         if (!(width >= 80)) continue;
         boxes.push({ block, width, avail });
@@ -3904,7 +3885,7 @@ import {
         if (!height || height === block.spec.height) continue;
         block.spec = Object.assign({}, block.spec, { height });
         // Re-rendu dans le MÊME <svg> : aucun clignotement, aucun nouveau nœud.
-        paintChart(block, block.type, block.legendData, block.spec, block.baseHeight);
+        paintChart(block, block.type, block.seriesData, block.spec, block.baseHeight);
       }
     }
   }
@@ -4036,6 +4017,20 @@ import {
     const data = series && typeof series === "object" ? series : {};
     const parts = chartsRow || buildChartsRow();
 
+    /**
+     * Options COMMUNES aux quatre graphiques (holaf-charts 0.3.0) :
+     *
+     *   – `fontSizePx: 11` : la brique convertit ses polices en PIXELS RÉELS
+     *     (mesure du conteneur, `ResizeObserver` interne). Sans elle, un
+     *     libellé d'axe était rendu à ~6 px dans une carte de ~600 px.
+     *   – `legend: true` : légende HTML de la brique DANS le conteneur, sous le
+     *     `<svg>` (une entrée par série, pastille à la couleur réellement
+     *     peinte) — remplace la légende que l'hôte composait à la main.
+     *   – `tooltip: true` : infobulle au survol ET au clavier (`Tab` puis
+     *     flèches, `Échap` ferme), en HTML dans le conteneur, hors du `<svg>`.
+     */
+    const chartOptions = { fontSizePx: 11, legend: true, tooltip: true };
+
     // ── 1. Appels : barres empilées OK / interrompu / erreur ──
     const callLabels = seriesLabels(data.calls);
     const callBuckets = seriesBuckets(data.calls);
@@ -4045,6 +4040,7 @@ import {
       { name: "erreur", tone: "danger", values: callBuckets.map((bucket) => (bucket ? seriesValue(bucket.error) : null)) },
     ];
     paintChart(parts.calls, "barsStacked", callSeries, {
+      ...chartOptions,
       labels: callLabels,
       series: callSeries.map((entry) => ({ name: entry.name, tone: entry.tone, values: entry.values })),
       unit: "appels",
@@ -4059,6 +4055,7 @@ import {
       { name: "sortie", tone: "warn", values: tokenBuckets.map((bucket) => (bucket ? seriesValue(bucket.completion) : null)) },
     ];
     paintChart(parts.tokens, "stackedArea", tokenSeries, {
+      ...chartOptions,
       labels: tokenLabels,
       series: tokenSeries.map((entry) => ({ name: entry.name, tone: entry.tone, values: entry.values })),
       unit: "tokens",
@@ -4073,6 +4070,7 @@ import {
       { name: "maximum", tone: "warn", dashed: true, values: latencyBuckets.map((bucket) => (bucket ? seriesValue(bucket.maxMs) : null)) },
     ];
     paintChart(parts.latency, "lines", latencySeries, {
+      ...chartOptions,
       labels: latencyLabels,
       series: latencySeries.map((entry) => ({
         name: entry.name,
@@ -4090,6 +4088,7 @@ import {
     const keyValues = keyRows.map((row) => (row ? seriesValue(row.calls) : null));
     const keyLegend = [{ name: "appels", tone: "accent", values: keyValues }];
     paintChart(parts.byKey, "hbars", keyLegend, {
+      ...chartOptions,
       labels: keyLabels,
       values: keyValues,
       unit: "appels",

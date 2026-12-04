@@ -28,8 +28,8 @@
     },
     "charts": {
       "file": "holaf-charts.js",
-      "version": "0.1.0",
-      "sha256": "a42473977be528729b275b425d3fb9ef8f29c71534976859afe1c8fb67625f52"
+      "version": "0.5.0",
+      "sha256": "dd9c8bc3765b944160a13d7194e03b7c8974f93055350eb28a672b8ef3d954c1"
     }
   }
 }

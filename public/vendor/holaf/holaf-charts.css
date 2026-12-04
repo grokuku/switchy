@@ -9,6 +9,162 @@
 }
 .holaf-chart__label,
 .holaf-chart__value,
-.holaf-chart__caption {
+.holaf-chart__caption,
+.holaf-chart__pie-percent,
+.holaf-chart__total,
+.holaf-chart__empty-label {
     font-family: inherit;
+}
+/* LÉGENDE (0.2.0) : HTML DANS LE CONTENEUR, jamais dans le <svg> (dans le
+   repère elle serait mise à l'échelle du viewBox, comme le texte). Elle est
+   NON CLIQUABLE : aucun curseur main, aucun écouteur. */
+.holaf-chart__legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    margin: 6px 0 0;
+    padding: 0;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--hc-text, var(--holaf-text, #8a9199));
+    cursor: default;
+}
+.holaf-chart__legend--top {
+    margin: 0 0 6px;
+}
+.holaf-chart__legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    cursor: default;
+}
+.holaf-chart__legend-swatch {
+    flex: 0 0 auto;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    background: currentColor;
+}
+.holaf-chart__legend-label {
+    font-size: inherit;
+}
+/* LÉGENDE LATÉRALE (0.5.0) : conteneur FLEX HORIZONTAL — graphique + colonne
+   de légende. Posée UNIQUEMENT pour legend.position "left" | "right" : pour
+   "top" / "bottom", RIEN ne change (le conteneur reste en bloc et le <svg>
+   occupe 100 % de la largeur). Somme bornée : 55 % (plancher du graphique) +
+   40 % (plafond de la colonne) + la gouttière < 100 % ⇒ JAMAIS de défilement
+   horizontal du conteneur. La colonne est le SEUL élément qui défile. */
+.holaf-chart-host--legend-side {
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+}
+.holaf-chart-host--legend-side > .holaf-chart {
+    flex: 1 1 auto;
+    min-width: 55%;
+}
+.holaf-chart-host--legend-side > .holaf-chart__legend {
+    flex: 0 0 auto;
+    align-self: stretch;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 40%;
+    max-height: 100%;
+    margin: 0 0 0 10px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    /* La gouttière de barre de défilement est RÉSERVÉE : sans elle, l'apparition
+       de la barre élargit la colonne de ~15 px, donc rétrécit le <svg> APRÈS la
+       mesure de police (largeur instable = police fausse de ~3 %). */
+    scrollbar-gutter: stable;
+}
+.holaf-chart__legend--side {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 4px;
+}
+.holaf-chart__legend--side .holaf-chart__legend-item {
+    max-width: 100%;
+}
+.holaf-chart__legend--side .holaf-chart__legend-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+/* INFOBULLE (0.3.0) : panneau HTML ABSOLU DANS LE CONTENEUR, jamais dans le
+   <svg> (dans le repère il serait mis à l'échelle du viewBox, comme le texte).
+   Aucun mouvement : apparition INSTANTANÉE (contrainte 5) — ni keyframes ni
+   durée, toute la mécanique de survol est un simple basculement d'état. */
+.holaf-chart-host--tooltip {
+    position: relative;
+}
+.holaf-chart-host--tooltip:focus-visible {
+    outline: 2px solid var(--hc-focus-ring, var(--holaf-accent, #f29a2d));
+    outline-offset: 2px;
+}
+.holaf-chart__tooltip {
+    position: absolute;
+    z-index: 3;
+    box-sizing: border-box;
+    max-width: 280px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--hc-tooltip-border, var(--holaf-border, #494a4d));
+    background: var(--hc-tooltip-bg, var(--holaf-surface-raised, #313233));
+    color: var(--hc-tooltip-text, var(--holaf-text, #eff2f6));
+    box-shadow: var(--hc-tooltip-shadow, 0 4px 14px rgba(0, 0, 0, 0.36));
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-size: 12px;
+    line-height: 1.35;
+    text-align: left;
+    white-space: nowrap;
+    pointer-events: none;
+}
+.holaf-chart__tooltip[hidden] {
+    display: none;
+}
+.holaf-chart__tooltip-label {
+    font-weight: 600;
+    color: var(--hc-tooltip-label, var(--holaf-text, #eff2f6));
+}
+.holaf-chart__tooltip-row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+}
+.holaf-chart__tooltip-swatch {
+    flex: 0 0 auto;
+    align-self: center;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: currentColor;
+}
+.holaf-chart__tooltip-name {
+    color: var(--hc-tooltip-name, var(--holaf-text-muted, #babec4));
+}
+.holaf-chart__tooltip-value {
+    font-variant-numeric: tabular-nums;
+}
+/* Région d'annonce du parcours clavier : VISUELLEMENT MASQUÉE mais dans
+   l'arbre d'accessibilité (display:none la rendrait muette). */
+.holaf-chart__live {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+/* Cible de survol TRANSPARENTE (une par index, seulement si tooltip). */
+.holaf-chart__hit {
+    fill: transparent;
+    stroke: none;
 }
