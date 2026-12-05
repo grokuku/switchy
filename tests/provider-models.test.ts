@@ -179,11 +179,22 @@ describe("métadonnées des modèles (liste)", () => {
     expect(res.body.models[0].capabilities).toEqual({ vision: false, tools: false, thinking: false });
   });
 
-  it("capacité indéterminée (`capabilities` sans `tools`) → tools: true par défaut", async () => {
+  it("capacité NON déclarée → champ ABSENT (jamais un `false` inventé)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { vision: true } }] }));
     const res = await api(env.app).get("/api/providers/openai/models");
-    expect(res.body.models[0].capabilities).toEqual({ vision: true, tools: true, thinking: false });
+    // `thinking` n'a jamais été annoncé : il n'est pas écrit du tout.
+    expect(res.body.models[0].capabilities).toEqual({ vision: true });
+  });
+
+  it("seule `{ tools: true }` déclarée → `vision` et `thinking` ABSENTS (pas `false`)", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { tools: true } }] }));
+    const res = await api(env.app).get("/api/providers/openai/models");
+    const caps = res.body.models[0].capabilities;
+    expect(caps).toEqual({ tools: true });
+    expect(caps).not.toHaveProperty("vision");
+    expect(caps).not.toHaveProperty("thinking");
   });
 
   it("`capabilities` en TABLEAU de chaînes (forme Ollama) est accepté", async () => {
@@ -248,6 +259,16 @@ describe("métadonnées des modèles (liste)", () => {
     expect(res.body.model.contextWindow).toBe(128_000);
     expect(res.body.model.maxOutputTokens).toBe(16_384);
     expect(res.body.model.capabilities).toEqual({ completion: true, tools: true, thinking: true, vision: true });
+  });
+
+  it("détail : capacité non déclarée → `false` côté EXÉCUTION, `tools` indéterminé → `true`", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { vision: true } }] }));
+    const res = await api(env.app).get("/api/providers/openai/models/m");
+    expect(res.status).toBe(200);
+    // Le détail ne distingue pas « déclaré » de « inconnu » : il applique les
+    // défauts d'exécution (un modèle dont on ignore tout reste outillé).
+    expect(res.body.model.capabilities).toEqual({ completion: true, tools: true, thinking: false, vision: true });
   });
 });
 

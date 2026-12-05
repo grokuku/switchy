@@ -2320,10 +2320,6 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
 .mp-clear:hover {
   background: var(--switchy-bg-raised);
-  color: var(--switchy-text);
-}
-
-.mp-clear:hover {
   color: var(--switchy-danger);
 }
 

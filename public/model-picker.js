@@ -21,8 +21,9 @@
  *
  * DEUX PARTIES, volontairement cloisonnées :
  *   1. des fonctions PURES et EXPORTÉES (normalisation, filtrage, tri,
- *      groupement, formatage, calcul du pré-remplissage, récents) — testées
- *      par `tests/model-picker.test.ts`, sans DOM ni navigateur ;
+ *      groupement, formatage, calcul du pré-remplissage et SUIVI des champs
+ *      écrits automatiquement, valeur enregistrée, récents) — testées par
+ *      `tests/model-picker.test.ts`, sans DOM ni navigateur ;
  *   2. `createModelPicker()` : le composant DOM, sans aucun `fetch` propre
  *      (l'appelant injecte `loadModels(providerId, force)`).
  *
@@ -67,9 +68,12 @@ export function modelLabel(model) {
 }
 
 /**
- * Capacités d'un modèle, TOUJOURS sous la même forme.
+ * Capacités d'un modèle, TOUJOURS sous la même forme exploitable par les
+ * filtres.
  * `tools` vaut `true` quand le fournisseur ne déclare rien : défaut historique
  * de Switchy (un modèle dont on ignore tout reste outillé).
+ * ⚠️ Cette vue APLATIE perd l'information « déclaré ou non » : pour distinguer
+ * un `false` DÉCLARÉ d'un champ ABSENT, utiliser `declaresCapability()`.
  */
 export function modelCapabilities(model) {
   const raw = model && typeof model === "object" && model.capabilities ? model.capabilities : null;
@@ -305,6 +309,17 @@ export function formatTokens(value) {
 }
 
 /**
+ * La capacité `cap` est-elle réellement DÉCLARÉE par le fournisseur (booléen
+ * explicite) ? Indispensable depuis que les capacités non déclarées sont
+ * ABSENTES (et non plus `false`) : un `false` écrit veut dire « le fournisseur
+ * dit non », un champ absent veut dire « on ne sait pas ».
+ */
+export function declaresCapability(model, cap) {
+  const raw = model && typeof model === "object" ? model.capabilities : null;
+  return !!raw && typeof raw === "object" && typeof raw[cap] === "boolean";
+}
+
+/**
  * Champs à pré-remplir à la sélection d'un modèle — RÈGLE DE PRÉSERVATION :
  * un champ que l'utilisateur a TOUCHÉ lui-même n'est jamais écrasé, et seuls
  * les champs RÉELLEMENT exposés par le fournisseur sont proposés (un champ
@@ -321,9 +336,90 @@ export function planPrefill(model, touched = {}) {
   const maxOut = modelMaxOutput(model);
   if (maxOut !== undefined && touched.maxOut !== true) plan.maxOutputTokens = maxOut;
   const caps = modelCapabilities(model);
-  const declaresVision = !!(model.capabilities && typeof model.capabilities.vision === "boolean");
-  if (declaresVision && touched.vision !== true) plan.vision = caps.vision;
+  if (declaresCapability(model, "vision") && touched.vision !== true) plan.vision = caps.vision;
   return plan;
+}
+
+/** Champs suivis par la règle de préservation du pré-remplissage. */
+export const PREFILL_FIELDS = ["context", "maxOut", "vision"];
+
+/** Deux valeurs de champ sont-elles identiques ? (`"8192"` ≡ `8192`, `true` ≡ `"true"`). */
+function sameFieldValue(a, b) {
+  if (a === undefined || b === undefined) return a === b;
+  return String(a).trim() === String(b).trim();
+}
+
+/**
+ * Suivi de la règle de préservation (CÔTÉ APPELANT : ce module ne touche pas au
+ * DOM, il ne connaît que les valeurs qu'on lui déclare).
+ *
+ * `touched` = `{ context, maxOut, vision }` (lisible par `planPrefill`).
+ *
+ * RÈGLE : changer le modèle principal ne doit JAMAIS écraser une valeur saisie
+ * à la main. On mémorise donc la dernière valeur ÉCRITE par le pré-remplissage
+ * (`markAuto`) : au changement de modèle, la protection d'un champ ne tombe
+ * que si le champ porte encore EXACTEMENT cette valeur — c'est-à-dire si
+ * l'utilisateur ne l'a pas modifiée depuis.
+ *
+ * À l'ÉDITION d'un service, les valeurs affichées viennent de son
+ * enregistrement : elles sont protégées d'emblée (elles décrivaient l'ancien
+ * modèle). `seed()` permet de les déclarer « écrites par le système » pour
+ * qu'un changement de modèle puisse les rafraîchir tant qu'elles n'ont pas été
+ * retouchées.
+ *
+ * @param {{editing?: boolean}} [options] `editing` : formulaire d'édition
+ * @returns {{touched: object, markTouched(f: string): void, markAuto(f: string, v: unknown): void,
+ *            seed(values: object): void, releaseForModelChange(current?: object): object}}
+ */
+export function createPrefillTracker({ editing = false } = {}) {
+  const protectedAtStart = editing === true;
+  const touched = { context: protectedAtStart, maxOut: protectedAtStart, vision: protectedAtStart };
+  const auto = { context: undefined, maxOut: undefined, vision: undefined };
+
+  return {
+    touched,
+    /** L'utilisateur a saisi lui-même : le champ est protégé. */
+    markTouched(field) {
+      if (PREFILL_FIELDS.includes(field)) touched[field] = true;
+    },
+    /** Le pré-remplissage vient d'écrire `value` dans ce champ. */
+    markAuto(field, value) {
+      if (PREFILL_FIELDS.includes(field)) auto[field] = value;
+    },
+    /** Déclare des valeurs affichées comme écrites par le système (édition). */
+    seed(values) {
+      for (const field of PREFILL_FIELDS) {
+        if (values && values[field] !== undefined) auto[field] = values[field];
+      }
+    },
+    /**
+     * Le modèle PRINCIPAL change : on ne lève la protection que des champs
+     * restés sur la valeur automatique. `current` = valeurs affichées
+     * maintenant (`{ context, maxOut, vision }`). Renvoie `touched` (muté).
+     */
+    releaseForModelChange(current = {}) {
+      for (const field of PREFILL_FIELDS) {
+        if (touched[field] !== true) continue; // déjà libre : rien à lever
+        const autoValue = auto[field];
+        touched[field] = autoValue === undefined || !sameFieldValue(current && current[field], autoValue);
+      }
+      return touched;
+    },
+  };
+}
+
+/**
+ * Valeur RÉELLEMENT enregistrée dans le service : la saisie libre en cours
+ * prime (elle n'était validée que par Entrée — un Tab, un clic ailleurs ou
+ * « Enregistrer » la perdaient), puis le modèle sélectionné, puis le texte
+ * retenu.
+ */
+export function pickerValue({ typed = "", selected = null, valueText = "" } = {}) {
+  const free = String(typed == null ? "" : typed).trim();
+  if (free !== "") return free;
+  const selectedId = modelId(selected);
+  if (selectedId !== "") return selectedId;
+  return String(valueText == null ? "" : valueText).trim();
 }
 
 /** `true` si `planPrefill` propose au moins un champ. */
@@ -518,6 +614,13 @@ export function createModelPicker(options = {}) {
     open: false,
     activeIndex: -1,
     options: [], // [{ el, model, id }]
+    /**
+     * SAISIE LIBRE affichée : le texte tapé ne correspond à AUCUN modèle de la
+     * liste (l'option « Utiliser « … » » est proposée). Seul cet état autorise
+     * à prendre le texte comme identifiant — une recherche partielle (« claude »)
+     * ne doit jamais devenir un modèle enregistré.
+     */
+    freeEntry: false,
     highlighted: null,
   };
 
@@ -763,10 +866,11 @@ export function createModelPicker(options = {}) {
       );
     }
     const caps = modelCapabilities(model);
-    const declared = model.capabilities && typeof model.capabilities === "object";
-    if (declared && caps.vision) tags.push(el("span", { class: "tag tag--ic", html: ICONS.eye, attrs: { title: "vision : oui", "aria-hidden": "true" } }));
-    if (declared && caps.tools) tags.push(el("span", { class: "tag tag--ic", html: ICONS.tools, attrs: { title: "outils : oui", "aria-hidden": "true" } }));
-    if (declared && caps.thinking) tags.push(el("span", { class: "tag tag--ic", html: ICONS.bulb, attrs: { title: "réflexion : oui", "aria-hidden": "true" } }));
+    // Un badge par capacité RÉELLEMENT DÉCLARÉE (un champ absent = « inconnu »,
+    // pas « non ») : les icônes ne mentent donc jamais sur le fournisseur.
+    if (declaresCapability(model, "vision") && caps.vision) tags.push(el("span", { class: "tag tag--ic", html: ICONS.eye, attrs: { title: "vision : oui", "aria-hidden": "true" } }));
+    if (declaresCapability(model, "tools") && caps.tools) tags.push(el("span", { class: "tag tag--ic", html: ICONS.tools, attrs: { title: "outils : oui", "aria-hidden": "true" } }));
+    if (declaresCapability(model, "thinking") && caps.thinking) tags.push(el("span", { class: "tag tag--ic", html: ICONS.bulb, attrs: { title: "réflexion : oui", "aria-hidden": "true" } }));
     return el("span", { class: "mp-tags" }, ...tags);
   }
 
@@ -836,6 +940,9 @@ export function createModelPicker(options = {}) {
 
   function render() {
     const filtered = filterModels(state.models, { query: state.query, caps: state.caps });
+    // « Saisie libre » : aucun modèle ne correspond au texte tapé (ni pendant un
+    // chargement, ni sur une recherche partielle).
+    state.freeEntry = !state.loading && state.query.trim() !== "" && filtered.length === 0;
     const pinned = state.query.trim() === "" && state.caps.size === 0 ? recentModels() : [];
     const groups = groupModels(filtered, state.sort, pinned);
 
@@ -846,7 +953,7 @@ export function createModelPicker(options = {}) {
     if (filtered.length === 0) {
       listBox.append(emptyState());
       // Saisie libre : la liste vide ne doit pas interdire un identifiant absent.
-      if (!state.error && !state.loading && state.query.trim() !== "") {
+      if (state.freeEntry && !state.error) {
         const entry = { model: { id: state.query.trim(), label: state.query.trim() }, free: true };
         const built = buildOption(entry, 0);
         listBox.append(built.el);
@@ -944,16 +1051,16 @@ export function createModelPicker(options = {}) {
     detailBadges.replaceChildren();
     if (!model) return;
     const caps = modelCapabilities(model);
-    const declared = !!(model.capabilities && typeof model.capabilities === "object");
-    const badge = (icon, label, on) => {
-      const node = el("span", { class: `mp-badge ${declared && on ? "mp-badge--on" : "mp-badge--off"}` });
+    const badge = (icon, label, cap, on) => {
+      const known = declaresCapability(model, cap);
+      const node = el("span", { class: `mp-badge ${known && on ? "mp-badge--on" : "mp-badge--off"}` });
       node.innerHTML = icon; // SVG constant
-      node.append(document.createTextNode(`${label} : ${declared ? (on ? "oui" : "non") : "non exposé"}`));
+      node.append(document.createTextNode(`${label} : ${known ? (on ? "oui" : "non") : "non exposé"}`));
       return node;
     };
-    detailBadges.append(badge(ICONS.eye, "vision", caps.vision));
-    detailBadges.append(badge(ICONS.tools, "outils", caps.tools));
-    detailBadges.append(badge(ICONS.bulb, "réflexion", caps.thinking));
+    detailBadges.append(badge(ICONS.eye, "vision", "vision", caps.vision));
+    detailBadges.append(badge(ICONS.tools, "outils", "tools", caps.tools));
+    detailBadges.append(badge(ICONS.bulb, "réflexion", "thinking", caps.thinking));
   }
 
   function showDetail(model) {
@@ -1001,18 +1108,40 @@ export function createModelPicker(options = {}) {
 
   function closePanel(refocus) {
     if (!state.open) return;
+    // Saisie libre en cours : elle est VALIDÉE ici. Le texte tapé n'était validé
+    // que par Entrée — un Tab, un clic ailleurs ou « Enregistrer » le perdaient
+    // et l'ANCIEN modèle était enregistré. ⚠️ Uniquement en SAISIE LIBRE : un
+    // texte de RECHERCHE (« claude ») ne devient jamais un identifiant.
+    const typed = state.freeEntry ? state.query.trim() : "";
     state.open = false;
     state.query = "";
+    state.freeEntry = false;
     panel.hidden = true;
     root.setAttribute("data-open", "false");
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
     if (state.options[state.activeIndex]) state.options[state.activeIndex].el.classList.remove("is-active");
     state.activeIndex = -1;
+    if (typed !== "") commitFreeText(typed);
     renderClosedValue();
     showDetail(state.selected);
     if (openInstance === api) openInstance = null;
     if (refocus) focusInput();
+  }
+
+  /**
+   * Retient un identifiant saisi à la main (modèle absent de la liste).
+   * Renvoie `true` si la valeur a changé (donc si l'appelant doit être notifié).
+   */
+  function commitFreeText(rawValue) {
+    const value = String(rawValue == null ? "" : rawValue).trim();
+    if (value === "" || value === state.valueText) return false;
+    state.valueText = value;
+    state.selected = state.models.find((m) => modelId(m) === value) || null;
+    rememberRecentId(storageOf(), state.providerId, value);
+    if (typeof options.onCommit === "function") options.onCommit(value);
+    else if (state.selected && typeof options.onSelect === "function") options.onSelect(state.selected);
+    return true;
   }
 
   /** Sélectionne un modèle de la liste (ou valide un texte libre). */
@@ -1021,6 +1150,9 @@ export function createModelPicker(options = {}) {
       selectFreeText(entry.model.id);
       return;
     }
+    // La recherche en cours ne doit pas être reprise comme saisie libre par
+    // `closePanel` : c'est le modèle CLIQUÉ qui gagne.
+    state.query = "";
     state.selected = entry.model;
     state.valueText = modelId(entry.model);
     rememberRecentId(storageOf(), state.providerId, state.valueText);
@@ -1033,15 +1165,11 @@ export function createModelPicker(options = {}) {
 
   /** Valide un identifiant saisi à la main (modèle absent de la liste). */
   function selectFreeText(rawValue) {
-    const value = String(rawValue == null ? "" : rawValue).trim();
-    state.valueText = value;
-    state.selected = state.models.find((m) => modelId(m) === value) || null;
-    if (value !== "") rememberRecentId(storageOf(), state.providerId, value);
+    state.query = ""; // déjà retenu par `commitFreeText` ci-dessous
+    commitFreeText(rawValue);
     closePanel(false);
     renderClosedValue();
     showDetail(state.selected);
-    if (typeof options.onCommit === "function") options.onCommit(value);
-    else if (typeof options.onSelect === "function" && state.selected) options.onSelect(state.selected);
     focusInput();
   }
 
@@ -1146,13 +1274,12 @@ export function createModelPicker(options = {}) {
       setActive(state.options.length - 1, true);
     } else if (key === "Enter") {
       event.preventDefault();
-      if (state.open && state.activeIndex >= 0 && state.options[state.activeIndex]) {
-        selectModel(state.options[state.activeIndex]);
-      } else if (state.open) {
-        const typed = input.value.trim();
-        closePanel(false);
-        if (typed !== "") selectFreeText(typed);
-      }
+      if (!state.open) return;
+      const option = state.activeIndex >= 0 ? state.options[state.activeIndex] : undefined;
+      // Aucune option (liste vide : chargement / erreur) → `closePanel` VALIDE la
+      // saisie libre, et le focus reste dans le champ.
+      if (option) selectModel(option);
+      else closePanel(true);
     } else if (key === "Escape") {
       if (state.open) {
         // ⚠️ La modale écoute Échap sur `document` : sans stopPropagation, la
@@ -1162,8 +1289,23 @@ export function createModelPicker(options = {}) {
         closePanel(true);
       }
     } else if (key === "Tab") {
+      // ⚠️ Tab VALIDE la saisie libre (via `closePanel`) avant de quitter le
+      // champ : sans cela le texte tapé était perdu et l'ancien modèle gardé.
       closePanel(false);
     }
+  });
+
+  /**
+   * Échap est écouté sur le COMPOSANT ENTIER, pas seulement sur l'input : après
+   * un clic sur le `<select>` de tri ou sur « Copier », le focus a quitté le
+   * champ et l'événement remonterait jusqu'à `document` — la MODALE se fermerait.
+   * (`stopPropagation` dans le gestionnaire de l'input empêche le doublon.)
+   */
+  root.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !state.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closePanel(true);
   });
 
   // Clic hors du composant : on referme sans voler le focus. Le panneau de
@@ -1236,9 +1378,18 @@ export function createModelPicker(options = {}) {
     contains(node) {
       return !!node && root.contains(node);
     },
-    /** Identifiant (ou texte libre) réellement enregistré dans le service. */
+    /**
+     * Identifiant (ou texte libre) réellement enregistré dans le service.
+     * ⚠️ Une SAISIE LIBRE non encore validée (panneau ouvert, aucune
+     * correspondance) est lue ici : un « Enregistrer » direct ne doit pas garder
+     * l'ancien modèle. Un simple texte de RECHERCHE, lui, n'est jamais pris.
+     */
     getValue() {
-      return state.selected ? modelId(state.selected) : state.valueText.trim();
+      return pickerValue({
+        typed: state.open && state.freeEntry ? state.query : "",
+        selected: state.selected,
+        valueText: state.valueText,
+      });
     },
     /** Modèle sélectionné (objet complet), ou `null` si saisie libre / vide. */
     getSelected() {
@@ -1259,16 +1410,21 @@ export function createModelPicker(options = {}) {
       state.error = "";
       state.loading = false;
       state.selected = null;
+      // ⚠️ La valeur TEXTE appartenait à l'ANCIEN fournisseur : la conserver
+      // ferait enregistrer un service (fournisseur B, modèle de A).
+      state.valueText = "";
+      state.query = "";
       // Le détail affiché appartenait à l'ancien fournisseur : jamais de
       // métadonnées périmées à l'écran.
       state.highlighted = null;
+      input.value = "";
+      input.classList.remove("is-selected");
       if (state.open) {
-        state.query = "";
-        input.value = "";
         render();
         setActive(0, true);
       } else {
         renderClosedValue();
+        showDetail(null);
       }
       void reload(false);
     },

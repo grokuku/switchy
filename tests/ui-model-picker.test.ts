@@ -127,6 +127,72 @@ describe("sécurité du rendu (XSS)", () => {
   });
 });
 
+describe("défauts corrigés (relecture indépendante)", () => {
+  it("changement de fournisseur → plus de modèle de l'ANCIEN fournisseur", () => {
+    // Sans cette remise à zéro, `getValue()` renvoyait l'id du modèle de A pour
+    // un service enregistré avec le fournisseur B.
+    const block = /setProvider\(providerId\) \{[\s\S]*?\n    \},/.exec(picker)?.[0] ?? "";
+    expect(block).not.toBe("");
+    expect(block).toContain('state.valueText = ""');
+  });
+
+  it("saisie libre : validée à la fermeture (Tab, clic ailleurs, Enregistrer)", () => {
+    expect(picker).toContain("function commitFreeText(");
+    const closeBlock = /function closePanel\(refocus\) \{[\s\S]*?\n  \}/.exec(picker)?.[0] ?? "";
+    expect(closeBlock).toContain("commitFreeText(");
+    // ⚠️ Seulement en SAISIE LIBRE (aucun modèle ne correspond) : un texte de
+    // RECHERCHE (« claude ») ne doit jamais devenir un identifiant enregistré.
+    expect(closeBlock).toContain("state.freeEntry");
+    // Et la valeur lue par `getValue()` inclut la saisie NON encore validée.
+    const getter = /getValue\(\) \{[\s\S]*?\n    \},/.exec(picker)?.[0] ?? "";
+    expect(getter).toContain("pickerValue(");
+    expect(getter).toContain("state.freeEntry");
+  });
+
+  it("Échap est écouté sur le COMPOSANT (tri, Copier) et ne ferme jamais la modale", () => {
+    const rootHandler = /root\.addEventListener\("keydown"[\s\S]*?\n  \}\);/.exec(picker)?.[0] ?? "";
+    expect(rootHandler).toContain('"Escape"');
+    expect(rootHandler).toContain("stopPropagation");
+    expect(rootHandler).toContain("preventDefault");
+    expect(rootHandler).toContain("closePanel(");
+  });
+
+  it("les capacités ABSENTES ne sont jamais présentées comme « non »", () => {
+    expect(picker).toContain("export function declaresCapability(");
+    // Badges et pastilles n'affichent que les capacités DÉCLARÉES.
+    expect(picker).toContain('declaresCapability(model, "vision")');
+    expect(picker).toContain('declaresCapability(model, cap)');
+  });
+
+  it("app.js : le pré-remplissage MÉMORISE ce qu'il a écrit (saisie préservée)", async () => {
+    const js = (await request(env.app).get("/app.js")).text;
+    expect(js).toContain("createPrefillTracker(");
+    expect(js).toContain('prefill.markAuto("context"');
+    expect(js).toContain('prefill.markAuto("maxOut"');
+    expect(js).toContain('prefill.markAuto("vision"');
+    expect(js).toContain("prefill.markTouched(");
+    expect(js).toContain("prefill.releaseForModelChange(");
+    // Plus AUCUN effacement en bloc des protections au changement de modèle :
+    // c'est ce qui écrasait un contexte / une sortie max saisis à la main.
+    expect(js).not.toContain("touched.context = false");
+    expect(js).not.toContain("touched.maxOut = false");
+    expect(js).not.toContain("touched.vision = false");
+    // Import mort retiré.
+    expect(js).not.toContain("hasPrefill");
+  });
+
+  it("app.js : la liste des modèles n'est plus figée pour la session", async () => {
+    const js = (await request(env.app).get("/app.js")).text;
+    // Invalidation à l'ouverture du formulaire + `?refresh` réellement utilisé
+    // (un `GET /models?refresh=1` par fournisseur et par ouverture).
+    expect(js).toContain("invalidateModelLists()");
+    expect(js).toContain("?refresh=1");
+    expect(js).toContain("forcedOnce");
+    // Requêtes en vol dédupliquées (promesse mémorisée, pas seulement le résultat).
+    expect(js).toContain("modelLoads");
+  });
+});
+
 describe("feuille de style du sélecteur", () => {
   it("section dédiée, mode compact et flash de pré-remplissage", async () => {
     const css = (await request(env.app).get("/styles.css")).text;

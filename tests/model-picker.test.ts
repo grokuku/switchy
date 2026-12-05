@@ -9,6 +9,8 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  createPrefillTracker,
+  declaresCapability,
   filterModels,
   formatTokens,
   groupModels,
@@ -21,6 +23,7 @@ import {
   modelId,
   modelLabel,
   normalizeModelText,
+  pickerValue,
   planPrefill,
   readRecentIds,
   RECENTS_LIMIT,
@@ -276,6 +279,161 @@ describe("pré-remplissage — règle de préservation", () => {
   it("modèle absent → aucun champ (jamais d'exception)", () => {
     expect(planPrefill(null, {})).toEqual({});
     expect(hasPrefill(null)).toBe(false);
+  });
+
+  it("`declaresCapability` distingue un `false` DÉCLARÉ d'un champ ABSENT", () => {
+    // Le fournisseur ne dit rien de la vision : le champ est ABSENT (et non `false`).
+    expect(declaresCapability({ id: "m", capabilities: { tools: true } }, "vision")).toBe(false);
+    expect(declaresCapability({ id: "m", capabilities: { vision: false } }, "vision")).toBe(true);
+    expect(declaresCapability({ id: "m" }, "tools")).toBe(false);
+    expect(declaresCapability(null, "tools")).toBe(false);
+    // Conséquence directe : pas de `vision: false` écrit pour un modèle muet.
+    expect(planPrefill({ id: "m", capabilities: { tools: true } }, {}).vision).toBeUndefined();
+    expect(planPrefill({ id: "m", capabilities: { vision: false } }, {}).vision).toBe(false);
+  });
+});
+
+// ── Valeur enregistrée (saisie libre comprise) ────────────────────────────
+
+describe("valeur enregistrée dans le service", () => {
+  const selected = { id: "gpt-6-1", label: "GPT 6.1" };
+
+  it("un texte libre NON validé (Tab, clic ailleurs, Enregistrer) est enregistré", () => {
+    expect(pickerValue({ typed: "gpt-maison-1" })).toBe("gpt-maison-1");
+    expect(pickerValue({ typed: "  gpt-maison-1  " })).toBe("gpt-maison-1");
+  });
+
+  it("sinon le modèle sélectionné, sinon le texte retenu, sinon vide", () => {
+    expect(pickerValue({ selected })).toBe("gpt-6-1");
+    expect(pickerValue({ valueText: "ancien-modele" })).toBe("ancien-modele");
+    expect(pickerValue({})).toBe("");
+    expect(pickerValue()).toBe("");
+  });
+
+  it("le texte libre PRIME sur un modèle encore sélectionné", () => {
+    expect(pickerValue({ typed: "nouveau", selected, valueText: "gpt-6-1" })).toBe("nouveau");
+  });
+});
+
+// ── Suivi du pré-remplissage (scénario réel du formulaire de service) ──────
+
+describe("pré-remplissage — suivi des valeurs écrites automatiquement", () => {
+  const modeleA = {
+    id: "a",
+    label: "A",
+    contextWindow: 200_000,
+    maxOutputTokens: 8192,
+    capabilities: { vision: true, tools: true },
+  };
+  const modeleB = {
+    id: "b",
+    label: "B",
+    contextWindow: 32_000,
+    maxOutputTokens: 4096,
+    capabilities: { vision: false, tools: true },
+  };
+
+  /**
+   * Reproduit EXACTEMENT ce que fait `applyPrefill` de `app.js` :
+   * écrit le plan dans les champs, puis mémorise la valeur écrite.
+   */
+  function prefillLike(tracker, model, fields) {
+    const plan = planPrefill(model, tracker.touched);
+    if (plan.contextWindow !== undefined) {
+      fields.context = String(plan.contextWindow);
+      tracker.markAuto("context", fields.context);
+    }
+    if (plan.maxOutputTokens !== undefined) {
+      fields.maxOut = String(plan.maxOutputTokens);
+      tracker.markAuto("maxOut", fields.maxOut);
+    }
+    if (plan.vision !== undefined) {
+      fields.vision = plan.vision;
+      tracker.markAuto("vision", fields.vision);
+    }
+    return plan;
+  }
+
+  /** Le modèle principal change : l'appelant transmet les valeurs AFFICHÉES. */
+  function changeModelLike(tracker, fields) {
+    tracker.releaseForModelChange({ context: fields.context, maxOut: fields.maxOut, vision: fields.vision });
+  }
+
+  it("(a) sélection d'un modèle → les champs sont pré-remplis", () => {
+    const tracker = createPrefillTracker({});
+    const fields = { context: "128000", maxOut: "8192", vision: false };
+    prefillLike(tracker, modeleA, fields);
+    expect(fields).toEqual({ context: "200000", maxOut: "8192", vision: true });
+  });
+
+  it("(b)+(c) contexte édité à la main → NON écrasé par le modèle suivant ; sortie/vision si", () => {
+    const tracker = createPrefillTracker({});
+    const fields = { context: "128000", maxOut: "8192", vision: false };
+    prefillLike(tracker, modeleA, fields); // (a)
+
+    // (b) l'utilisateur corrige le contexte lui-même.
+    fields.context = "64000";
+    tracker.markTouched("context");
+
+    // (c) il choisit un AUTRE modèle.
+    changeModelLike(tracker, fields);
+    prefillLike(tracker, modeleB, fields);
+
+    expect(fields.context).toBe("64000"); // SAISIE PRÉSERVÉE
+    expect(fields.maxOut).toBe("4096"); // non touché → rafraîchi
+    expect(fields.vision).toBe(false); // non touché → rafraîchi
+    expect(tracker.touched).toEqual({ context: true, maxOut: false, vision: false });
+  });
+
+  it("(d) aucun champ édité → tout est pré-rempli au changement de modèle", () => {
+    const tracker = createPrefillTracker({});
+    const fields = { context: "128000", maxOut: "8192", vision: false };
+    prefillLike(tracker, modeleA, fields);
+    changeModelLike(tracker, fields);
+    prefillLike(tracker, modeleB, fields);
+    expect(fields).toEqual({ context: "32000", maxOut: "4096", vision: false });
+    expect(tracker.touched).toEqual({ context: false, maxOut: false, vision: false });
+  });
+
+  it("valeur identique à la valeur automatique → rafraîchissable (indistinguable)", () => {
+    // Limite ASSUMÉE de la règle : revenir EXACTEMENT sur la valeur écrite
+    // automatiquement rend la saisie indistinguable d'un pré-remplissage — le
+    // champ redevient donc rafraîchissable (aucun risque de perdre une valeur
+    // différente, seule une saisie identique est concernée).
+    const tracker = createPrefillTracker({});
+    const fields = { context: "128000", maxOut: "8192", vision: false };
+    prefillLike(tracker, modeleA, fields);
+    fields.context = "200001";
+    tracker.markTouched("context");
+    fields.context = "200000"; // retour à la valeur automatique… saisie MANUELLE
+    changeModelLike(tracker, fields);
+    expect(tracker.touched.context).toBe(false);
+  });
+
+  it("édition d'un service : valeurs d'origine protégées, rafraîchies si non retouchées", () => {
+    const tracker = createPrefillTracker({ editing: true });
+    const fields = { context: "100000", maxOut: "2048", vision: true };
+    tracker.seed(fields);
+    // Rien n'est touché par l'utilisateur : un changement de modèle rafraîchit.
+    changeModelLike(tracker, fields);
+    prefillLike(tracker, modeleB, fields);
+    expect(fields).toEqual({ context: "32000", maxOut: "4096", vision: false });
+
+    // S'il retouche la sortie max, elle survit au changement suivant.
+    fields.maxOut = "999";
+    tracker.markTouched("maxOut");
+    changeModelLike(tracker, fields);
+    prefillLike(tracker, modeleA, fields);
+    expect(fields.maxOut).toBe("999");
+    expect(fields.context).toBe("200000");
+  });
+
+  it("champ jamais pré-rempli (fournisseur muet) → une saisie reste protégée", () => {
+    const tracker = createPrefillTracker({ editing: true });
+    const fields = { context: "100000", maxOut: "2048", vision: false };
+    changeModelLike(tracker, fields);
+    expect(tracker.touched).toEqual({ context: true, maxOut: true, vision: true });
+    expect(planPrefill({ id: "muet" }, tracker.touched)).toEqual({});
   });
 });
 

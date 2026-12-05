@@ -41,13 +41,20 @@ export function modelSourceFor(provider: ProviderRecord): ModelSource {
  * (`GET {baseUrl}/models`) — vue volontairement réduite aux trois capacités
  * utiles au choix d'un modèle.
  *
- * ⚠️ `tools` vaut `true` quand le fournisseur ne déclare RIEN : c'est le défaut
- * historique de Switchy (un modèle sans information reste outillé).
+ * ⚠️ CHAMPS OPTIONNELS : un champ ABSENT veut dire « le fournisseur ne dit
+ * rien » et non « non ». Forcer les drapeaux non déclarés à `false` faisait
+ * écrire `vision: false` dans le formulaire de service et masquait le modèle
+ * dans les filtres Vision / Réflexion du sélecteur.
+ *
+ * Règle métier conservée pour l'EXÉCUTION : `tools` indéterminé vaut `true`
+ * (un modèle dont on ignore tout reste outillé) — appliquée par les
+ * consommateurs (`modelCapabilities()` du sélecteur, `describeProviderModel`),
+ * pas ici : l'interface a besoin de distinguer « déclaré » et « inconnu ».
  */
 export interface ModelCapabilities {
-  vision: boolean;
-  tools: boolean;
-  thinking: boolean;
+  vision?: boolean;
+  tools?: boolean;
+  thinking?: boolean;
 }
 
 /**
@@ -446,9 +453,11 @@ export function parseDeclaredCapabilities(raw: unknown): {
  *   - `maxOutputTokens` ← `max_output_tokens` ?? `max_completion_tokens` ;
  *   - `vision` ← `capabilities.vision` ?? `input_modalities` (image/vision) ;
  *   - `thinking` ← `capabilities.reasoning` ?? `effort.supported_levels` ;
- *   - `tools` ← `capabilities.tools`, DÉFAUT `true` (jamais `false` par défaut :
- *     un modèle dont on ignore tout reste outillé) ;
- *   - `capabilities` n'est présent que si AU MOINS une capacité est déclarée ;
+ *   - `tools` ← `capabilities.tools` — NON déclaré = champ ABSENT (le défaut
+ *     « outillé » est appliqué par le consommateur, pas ici) ;
+ *   - `capabilities` n'est présent que si AU MOINS une capacité est déclarée, et
+ *     ne contient QUE les capacités réellement déclarées (jamais de `false`
+ *     inventé pour un champ muet) ;
  *   - `reasoningLevels` n'est présent que si le fournisseur les déclare.
  */
 export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | null {
@@ -471,10 +480,16 @@ export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | nul
   const vision = declared.vision ?? inputModalitiesIncludeImage(record.input_modalities);
   const effortLevels = parseEffortLevels(record.effort);
   const thinking = declared.thinking ?? (effortLevels ? effortLevels.some((l) => l !== "off") : undefined);
-  const anyCapability = vision !== undefined || declared.tools !== undefined || thinking !== undefined;
-  const capabilities: ModelCapabilities | undefined = anyCapability
-    ? { vision: vision === true, tools: declared.tools ?? true, thinking: thinking === true }
-    : undefined;
+  // Seules les capacités RÉELLEMENT déclarées sont écrites : un fournisseur qui
+  // n'annonce que `tools: true` ne doit pas produire `vision: false`.
+  const capabilities: ModelCapabilities | undefined =
+    vision !== undefined || declared.tools !== undefined || thinking !== undefined
+      ? {
+          ...(vision !== undefined ? { vision } : {}),
+          ...(declared.tools !== undefined ? { tools: declared.tools } : {}),
+          ...(thinking !== undefined ? { thinking } : {}),
+        }
+      : undefined;
 
   return {
     id,
@@ -575,9 +590,11 @@ export async function describeProviderModel(
         ? {
             capabilities: {
               completion: true,
-              tools: parsed.capabilities.tools,
-              thinking: parsed.capabilities.thinking,
-              vision: parsed.capabilities.vision,
+              // Règle métier d'EXÉCUTION (le détail ne distingue pas « déclaré »
+              // de « inconnu ») : `tools` indéterminé reste `true`.
+              tools: parsed.capabilities.tools ?? true,
+              thinking: parsed.capabilities.thinking ?? false,
+              vision: parsed.capabilities.vision ?? false,
             },
           }
         : {}),

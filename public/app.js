@@ -47,7 +47,7 @@ import {
   stepsToServiceShape,
   withStepEnabled,
 } from "./service-steps.js";
-import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
+import { createModelPicker, createPrefillTracker, declaresCapability, planPrefill } from "./model-picker.js";
 (() => {
   "use strict";
 
@@ -743,20 +743,58 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
    * modèle, donc aucun coût réseau pour les métadonnées.
    */
   const modelLists = new Map();
+  /**
+   * Requêtes `/models` EN VOL, par fournisseur : on mémorise la PROMESSE, pas
+   * seulement le résultat. Sans cela, N sélecteurs créés d'un coup (étapes
+   * multiples, ajout d'un repli) lançaient N appels simultanés identiques.
+   */
+  const modelLoads = new Map();
+  /**
+   * Fournisseurs DÉJÀ rafraîchis depuis la dernière invalidation : la PREMIÈRE
+   * lecture de chacun passe `?refresh=1` (sinon le cache serveur de 30 s
+   * renverrait la même liste et l'invalidation resterait cosmétique).
+   */
+  const forcedOnce = new Set();
+
+  /**
+   * Vide le cache des listes. Appelé à l'OUVERTURE du formulaire de service :
+   * c'est la solution la plus simple pour que la liste ne reste pas figée pour
+   * toute la session (`api.reload(true)` restait du code mort). Le coût est
+   * borné : un `GET /models?refresh=1` par fournisseur et par ouverture.
+   */
+  function invalidateModelLists() {
+    modelLists.clear();
+    modelLoads.clear();
+    forcedOnce.clear();
+  }
 
   async function fetchProviderModels(providerId, force) {
     if (!providerId) return [];
-    if (!force && modelLists.has(providerId)) return modelLists.get(providerId);
-    const data = await apiRequest(
-      `/api/providers/${encodeURIComponent(providerId)}/models${force ? "?refresh=1" : ""}`,
-    );
-    const models = Array.isArray(data && data.models)
-      ? data.models
-          .map((m) => (m && typeof m === "object" ? m : { id: String(m == null ? "" : m) }))
-          .filter((m) => typeof m.id === "string" && m.id !== "")
-      : [];
-    modelLists.set(providerId, models);
-    return models;
+    if (force !== true && modelLists.has(providerId)) return modelLists.get(providerId);
+    const inFlight = modelLoads.get(providerId);
+    // Requête DÉJÀ en vol pour ce fournisseur : on partage la promesse (la
+    // réponse attendue est au moins aussi fraîche que celle qu'on lancerait).
+    if (inFlight) return inFlight;
+    const refresh = force === true || !forcedOnce.has(providerId);
+    const promise = (async () => {
+      const data = await apiRequest(
+        `/api/providers/${encodeURIComponent(providerId)}/models${refresh ? "?refresh=1" : ""}`,
+      );
+      const models = Array.isArray(data && data.models)
+        ? data.models
+            .map((m) => (m && typeof m === "object" ? m : { id: String(m == null ? "" : m) }))
+            .filter((m) => typeof m.id === "string" && m.id !== "")
+        : [];
+      forcedOnce.add(providerId);
+      modelLists.set(providerId, models);
+      return models;
+    })();
+    modelLoads.set(providerId, promise);
+    try {
+      return await promise;
+    } finally {
+      if (modelLoads.get(providerId) === promise) modelLoads.delete(providerId);
+    }
   }
 
   /**
@@ -2227,6 +2265,10 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
       notify("Créez d'abord un fournisseur (onglet « Fournisseurs »).", "warning");
       return;
     }
+    // Liste des modèles re-validée à chaque ouverture : sans cela le cache de
+    // page restait figé pour toute la session (`?refresh=1` n'était jamais
+    // utilisé). Le serveur garde son propre cache court de 30 s.
+    invalidateModelLists();
 
     const form = h("form", { class: "form-grid", attrs: { id: nextId("service-form") } });
     const formId = form.id;
@@ -2254,13 +2296,16 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
       }),
     );
     /**
-     * Champs « TOUCHÉS » par l'utilisateur (règle de préservation) : un champ
-     * qu'il a saisi lui-même n'est JAMAIS écrasé par une détection de modèle.
-     * À l'ÉDITION d'un service existant, les valeurs affichées viennent de son
-     * propre enregistrement : elles sont protégées d'emblée — sauf s'il change
-     * lui-même le modèle de l'étape principale (elles décrivaient l'ancien).
+     * Suivi de la règle de préservation (`touched` + valeurs écrites
+     * AUTOMATIQUEMENT) : un champ que l'utilisateur a saisi lui-même n'est
+     * JAMAIS écrasé par une détection de modèle. À l'ÉDITION d'un service
+     * existant, les valeurs affichées viennent de son propre enregistrement :
+     * elles sont protégées d'emblée, mais un changement de modèle principal
+     * peut les rafraîchir tant qu'elles n'ont pas été retouchées (elles
+     * décrivaient l'ancien modèle) — voir `releaseForModelChange`.
      */
-    const touched = { context: editing, maxOut: editing, vision: editing };
+    const prefill = createPrefillTracker({ editing });
+    const touched = prefill.touched;
     const stepsEditor = buildStepsEditor(editing ? serviceToSteps(service) : [], {
       onCapabilities,
       onModelChange,
@@ -2285,14 +2330,24 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
     // écriture programmatique (pré-remplissage) ne doit jamais se protéger
     // elle-même, sinon le second passage de détection ne corrigerait plus rien.
     contextInput.addEventListener("input", () => {
-      touched.context = true;
+      prefill.markTouched("context");
     });
     maxOutInput.addEventListener("input", () => {
-      touched.maxOut = true;
+      prefill.markTouched("maxOut");
     });
     visionBox.input.addEventListener("change", () => {
-      touched.vision = true;
+      prefill.markTouched("vision");
     });
+    // Édition : les valeurs affichées sont « écrites par le système » (elles
+    // viennent de l'enregistrement), donc rafraîchissables tant que
+    // l'utilisateur ne les modifie pas lui-même.
+    if (editing) {
+      prefill.seed({
+        context: contextInput.value,
+        maxOut: maxOutInput.value,
+        vision: visionBox.input.checked,
+      });
+    }
 
     const capStatus = h("p", { class: "model-status muted" });
 
@@ -2306,7 +2361,10 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
     }
 
     /**
-     * Écrit les valeurs DÉTECTÉES dans les seuls champs non touchés.
+     * Écrit les valeurs DÉTECTÉES dans les seuls champs non protégés, et
+     * MÉMORISE chaque valeur écrite (`markAuto`) : c'est cette mémoire qui
+     * permet, au changement de modèle suivant, de distinguer une valeur
+     * automatique (rafraîchissable) d'une saisie de l'utilisateur (préservée).
      * Renvoie les noms des champs effectivement proposés (pour la ligne d'état).
      */
     function applyPrefill(info) {
@@ -2318,6 +2376,7 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
           contextInput.value = next;
           flashControl(contextInput);
         }
+        prefill.markAuto("context", contextInput.value);
         written.push("contexte");
       }
       if (plan.maxOutputTokens !== undefined) {
@@ -2326,21 +2385,30 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
           maxOutInput.value = next;
           flashControl(maxOutInput);
         }
+        prefill.markAuto("maxOut", maxOutInput.value);
         written.push("sortie max");
       }
       if (plan.vision !== undefined) {
         if (visionBox.input.checked !== plan.vision) flashControl(visionBox.wrap);
         visionBox.input.checked = plan.vision;
+        prefill.markAuto("vision", visionBox.input.checked);
         written.push("vision");
       }
       return written;
     }
 
-    /** L'utilisateur change lui-même le modèle principal : la protection tombe. */
+    /**
+     * L'utilisateur change lui-même le modèle principal. La protection ne tombe
+     * que sur les champs restés EXACTEMENT sur la valeur écrite automatiquement
+     * (`releaseForModelChange`) : un contexte, une sortie max ou une vision
+     * saisis à la main survivent donc au changement de modèle.
+     */
     function onModelChange() {
-      touched.context = false;
-      touched.maxOut = false;
-      touched.vision = false;
+      prefill.releaseForModelChange({
+        context: contextInput.value,
+        maxOut: maxOutInput.value,
+        vision: visionBox.input.checked,
+      });
     }
 
     /**
@@ -2369,9 +2437,18 @@ import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
         detected.push(`sortie max : ${formatNumber(info.maxOutputTokens)}`);
       }
       if (info.capabilities) {
-        detected.push(`vision : ${info.capabilities.vision ? "oui" : "non"}`);
-        detected.push(`outils : ${info.capabilities.tools ? "oui" : "non"}`);
-        detected.push(`réflexion : ${info.capabilities.thinking ? "oui" : "non"}`);
+        // Seules les capacités RÉELLEMENT DÉCLARÉES sont annoncées : un champ
+        // ABSENT veut dire « non exposé », jamais « non » (depuis que le
+        // fournisseur ne force plus les drapeaux muets à `false`).
+        for (const [cap, label] of [
+          ["vision", "vision"],
+          ["tools", "outils"],
+          ["thinking", "réflexion"],
+        ]) {
+          if (declaresCapability(info, cap)) {
+            detected.push(`${label} : ${info.capabilities[cap] ? "oui" : "non"}`);
+          }
+        }
       }
       const where = providerId ? providerLabel(providerId) : "le fournisseur";
       const suffix =
