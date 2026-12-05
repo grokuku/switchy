@@ -8,9 +8,15 @@
  *       POST {nativeUrl}/api/show  → { capabilities, model_info, … }
  *     C'est la source la PLUS RICHE (capacités + taille de contexte).
  *   - **OpenAI-compatible** (tout le reste) :
- *       GET  {baseUrl}/models      → { data: [{ id, … }] }
- *     L'API `/models` n'expose PAS les capacités : on le dit clairement et
- *     l'utilisateur les saisit à la main.
+ *       GET  {baseUrl}/models      → { data: [{ id, display_name, context_length,
+ *                                              max_completion_tokens,
+ *                                              input_modalities,
+ *                                              capabilities { tools, vision,
+ *                                                             reasoning } }] }
+ *     Beaucoup d'API `/models` se limitent à `id` : les champs de métadonnées
+ *     sont alors ABSENTS (jamais inventés) et l'utilisateur saisit à la main.
+ *     ⚠️ COÛT RÉSEAU NUL : ces métadonnées viennent de la MÊME réponse
+ *     `GET /models` que la liste — jamais un appel par modèle.
  *
  * ⚠️ SÉCURITÉ : l'appel transite par le FOURNISSEUR avec SA clé (jamais celle
  * du client, qui ne sort jamais). Aucun secret n'est renvoyé dans la réponse.
@@ -30,9 +36,38 @@ export function modelSourceFor(provider: ProviderRecord): ModelSource {
   return provider.type === "ollama-native" || Boolean(provider.nativeUrl) ? "ollama-native" : "openai-compatible";
 }
 
-export interface ProviderModel {
+/**
+ * Capacités d'un MODÈLE telles que le fournisseur les déclare dans sa liste
+ * (`GET {baseUrl}/models`) — vue volontairement réduite aux trois capacités
+ * utiles au choix d'un modèle.
+ *
+ * ⚠️ `tools` vaut `true` quand le fournisseur ne déclare RIEN : c'est le défaut
+ * historique de Switchy (un modèle sans information reste outillé).
+ */
+export interface ModelCapabilities {
+  vision: boolean;
+  tools: boolean;
+  thinking: boolean;
+}
+
+/**
+ * Modèle tel qu'annoncé à l'interface : `id` (identifiant wire) + `label`
+ * (libellé lisible) et, SI le fournisseur les expose, les métadonnées utiles
+ * au pré-remplissage du formulaire de service. Un champ absent = « non exposé »
+ * (jamais une valeur inventée).
+ */
+export interface ParsedProviderModel {
   id: string;
-  label?: string;
+  label: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  capabilities?: ModelCapabilities;
+  /** Niveaux de réflexion réellement déclarés (`effort.supported_levels`). */
+  reasoningLevels?: ReasoningLevel[];
+}
+
+export interface ProviderModel extends ParsedProviderModel {
+  /** Ollama natif : taille du modèle en octets. */
   size?: number;
   modifiedAt?: string;
 }
@@ -245,10 +280,11 @@ export async function listProviderModels(providerId: string, opts: { refresh?: b
     if (!res.ok) throw upstreamError(provider, "listing models", res.status);
     const data = (await parseJson(res)) as { data?: unknown; models?: unknown };
     const raw = Array.isArray(data.data) ? data.data : Array.isArray(data.models) ? data.models : [];
+    // SOURCE UNIQUE de parsing (`parseOpenAiModelEntry`), partagée avec
+    // `describeProviderModel` : la liste et le détail ne peuvent pas diverger.
     models = raw
-      .map((m) => (typeof m === "string" ? m : (m as Record<string, unknown>)?.id))
-      .filter((id): id is string => typeof id === "string" && id !== "")
-      .map((id) => ({ id, label: id }));
+      .map((m) => parseOpenAiModelEntry(m))
+      .filter((m): m is ParsedProviderModel => m !== null);
   }
 
   setCacheEntry(modelsCache, key, models);
@@ -356,6 +392,101 @@ function inputModalitiesIncludeImage(value: unknown): boolean | undefined {
 }
 
 /**
+ * Indicateur de capacité déclaré par un fournisseur : booléen attendu, tolère
+ * les chaînes `"true"`/`"false"` (certaines passerelles sérialisent ainsi)
+ * et les nombres `1`/`0`. Tout le reste est « non déclaré » (`undefined`).
+ */
+function declaredFlag(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (value === 1) return true;
+  if (value === 0) return false;
+  if (typeof value === "string") {
+    const v = value.trim().toLowerCase();
+    if (v === "true" || v === "yes" || v === "1") return true;
+    if (v === "false" || v === "no" || v === "0") return false;
+  }
+  return undefined;
+}
+
+/**
+ * Lit le bloc `capabilities` d'une entrée OpenAI-compatible. Deux formes
+ * rencontrées en pratique : objet `{ tools, vision, reasoning }` (passerelles
+ * type AI Gateway) et TABLEAU de chaînes (même forme qu'Ollama — réutilise
+ * `capabilitiesFromList`). Renvoie les trois drapeaux déclarés seulement.
+ */
+export function parseDeclaredCapabilities(raw: unknown): {
+  vision?: boolean;
+  tools?: boolean;
+  thinking?: boolean;
+} {
+  if (Array.isArray(raw)) {
+    const caps = capabilitiesFromList(raw);
+    return caps ? { vision: caps.vision, tools: caps.tools, thinking: caps.thinking } : {};
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const obj = raw as Record<string, unknown>;
+  const vision = declaredFlag(obj.vision ?? obj.image ?? obj.images);
+  const tools = declaredFlag(obj.tools ?? obj.function_calling ?? obj.tool_calls);
+  const thinking = declaredFlag(obj.thinking ?? obj.reasoning ?? obj.reasoning_effort);
+  return {
+    ...(vision !== undefined ? { vision } : {}),
+    ...(tools !== undefined ? { tools } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+  };
+}
+
+/**
+ * SOURCE UNIQUE du parsing d'une entrée de `GET {baseUrl}/models`
+ * (OpenAI-compatible) — utilisée par la LISTE et par le DÉTAIL d'un modèle.
+ *
+ * Règles (aucune valeur inventée) :
+ *   - `id` ← `id` (ou `model`, ou la chaîne elle-même) ; vide → entrée ignorée ;
+ *   - `label` ← `display_name`, repli sur `id` ;
+ *   - `contextWindow` ← `context_window` ?? `context_length` ;
+ *   - `maxOutputTokens` ← `max_output_tokens` ?? `max_completion_tokens` ;
+ *   - `vision` ← `capabilities.vision` ?? `input_modalities` (image/vision) ;
+ *   - `thinking` ← `capabilities.reasoning` ?? `effort.supported_levels` ;
+ *   - `tools` ← `capabilities.tools`, DÉFAUT `true` (jamais `false` par défaut :
+ *     un modèle dont on ignore tout reste outillé) ;
+ *   - `capabilities` n'est présent que si AU MOINS une capacité est déclarée ;
+ *   - `reasoningLevels` n'est présent que si le fournisseur les déclare.
+ */
+export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | null {
+  let record: Record<string, unknown> | null = null;
+  if (typeof entry === "string") record = { id: entry };
+  else if (entry && typeof entry === "object" && !Array.isArray(entry)) record = entry as Record<string, unknown>;
+  if (!record) return null;
+
+  const rawId = typeof record.id === "string" ? record.id : typeof record.model === "string" ? record.model : "";
+  const id = rawId.trim();
+  if (id === "") return null;
+
+  const rawLabel = typeof record.display_name === "string" ? record.display_name : typeof record.label === "string" ? record.label : "";
+  const label = rawLabel.trim() === "" ? id : rawLabel.trim();
+
+  const contextWindow = positiveNumber(record.context_window ?? record.context_length);
+  const maxOutputTokens = positiveNumber(record.max_output_tokens ?? record.max_completion_tokens);
+
+  const declared = parseDeclaredCapabilities(record.capabilities);
+  const vision = declared.vision ?? inputModalitiesIncludeImage(record.input_modalities);
+  const effortLevels = parseEffortLevels(record.effort);
+  const thinking = declared.thinking ?? (effortLevels ? effortLevels.some((l) => l !== "off") : undefined);
+  const anyCapability = vision !== undefined || declared.tools !== undefined || thinking !== undefined;
+  const capabilities: ModelCapabilities | undefined = anyCapability
+    ? { vision: vision === true, tools: declared.tools ?? true, thinking: thinking === true }
+    : undefined;
+
+  return {
+    id,
+    label,
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    ...(capabilities ? { capabilities } : {}),
+    ...(effortLevels ? { reasoningLevels: effortLevels } : {}),
+  };
+}
+
+/**
  * Interroge le fournisseur pour les capacités d'un modèle. Ollama natif expose
  * `capabilities` et `model_info` (taille de contexte) ; l'OpenAI-compatible ne
  * les expose pas → `detected: false` + note explicite (saisie manuelle).
@@ -426,24 +557,33 @@ export async function describeProviderModel(
         !Array.isArray(m) &&
         ((m as Record<string, unknown>).id === model || (m as Record<string, unknown>).model === model),
     );
-    const effortLevels = entry ? parseEffortLevels(entry.effort) : null;
-    const contextWindow = entry ? positiveNumber(entry.context_window ?? entry.context_length) : undefined;
-    const maxOutputTokens = entry ? positiveNumber(entry.max_output_tokens) : undefined;
-    const vision = entry ? inputModalitiesIncludeImage(entry.input_modalities) : undefined;
+    // MÊME parsing que la liste (source unique) : le détail ne peut pas
+    // annoncer autre chose que ce que le sélecteur affiche déjà.
+    const parsed = entry ? parseOpenAiModelEntry(entry) : null;
     const detected =
-      Boolean(entry) &&
-      (effortLevels !== null || contextWindow !== undefined || maxOutputTokens !== undefined || vision !== undefined);
+      parsed !== null &&
+      (parsed.capabilities !== undefined ||
+        parsed.contextWindow !== undefined ||
+        parsed.maxOutputTokens !== undefined ||
+        parsed.reasoningLevels !== undefined);
     details = {
       model,
       providerId,
       source,
       detected,
-      ...(detected && vision !== undefined
-        ? { capabilities: { completion: true, tools: true, thinking: effortLevels !== null, vision } }
+      ...(parsed && parsed.capabilities
+        ? {
+            capabilities: {
+              completion: true,
+              tools: parsed.capabilities.tools,
+              thinking: parsed.capabilities.thinking,
+              vision: parsed.capabilities.vision,
+            },
+          }
         : {}),
-      ...(contextWindow !== undefined ? { contextWindow } : {}),
-      ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-      reasoningLevels: effortLevels ?? [...STANDARD_REASONING_LEVELS],
+      ...(parsed && parsed.contextWindow !== undefined ? { contextWindow: parsed.contextWindow } : {}),
+      ...(parsed && parsed.maxOutputTokens !== undefined ? { maxOutputTokens: parsed.maxOutputTokens } : {}),
+      reasoningLevels: (parsed && parsed.reasoningLevels) ?? [...STANDARD_REASONING_LEVELS],
       ...(detected
         ? {}
         : {

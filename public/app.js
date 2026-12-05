@@ -31,6 +31,10 @@
  * « repli n ») et conversion liste ↔ `{principal, fallbacks}` viennent de
  * `./service-steps.js` — la carte ET la fenêtre « Modifier » partagent donc
  * exactement la même logique (aucune duplication).
+ *
+ * SÉLECTEUR DE MODÈLE : la combobox (recherche, filtres de capacités, tri par
+ * famille, détail, récents) vit dans `./model-picker.js` — composant autonome,
+ * sans appel réseau propre (`fetchProviderModels` lui est injecté).
  */
 import {
   dropToIndex,
@@ -43,6 +47,7 @@ import {
   stepsToServiceShape,
   withStepEnabled,
 } from "./service-steps.js";
+import { createModelPicker, hasPrefill, planPrefill } from "./model-picker.js";
 (() => {
   "use strict";
 
@@ -722,15 +727,21 @@ import {
   }
 
   // ════════════════════════════════════════════════════════════════════════
-  // Modèles du fournisseur (combobox + capacités)
+  // Modèles du fournisseur (liste + capacités)
   //
   // Switchy interroge le FOURNISSEUR (avec sa clé) pour proposer ses modèles ;
   // la liste est mise en cache côté page (le fournisseur n'est pas questionné à
-  // chaque frappe) et un bouton « rafraîchir » la force. Le champ reste TOUJOURS
-  // saisissable à la main (un modèle absent de la liste reste utilisable).
+  // chaque frappe). Le champ reste TOUJOURS saisissable à la main (un modèle
+  // absent de la liste reste utilisable : Entrée valide le texte saisi).
   // ════════════════════════════════════════════════════════════════════════
 
-  /** Cache page : identifiant de fournisseur → liste d'identifiants de modèles. */
+  /**
+   * Cache page : identifiant de fournisseur → liste de modèles COMPLETS
+   * (`id`, `label` et — quand le fournisseur les déclare — `contextWindow`,
+   * `maxOutputTokens`, `capabilities`, `reasoningLevels`).
+   * ⚠️ Tout vient du MÊME `GET /models` : aucun appel supplémentaire par
+   * modèle, donc aucun coût réseau pour les métadonnées.
+   */
   const modelLists = new Map();
 
   async function fetchProviderModels(providerId, force) {
@@ -740,137 +751,28 @@ import {
       `/api/providers/${encodeURIComponent(providerId)}/models${force ? "?refresh=1" : ""}`,
     );
     const models = Array.isArray(data && data.models)
-      ? data.models.map((m) => m && m.id).filter(Boolean)
+      ? data.models
+          .map((m) => (m && typeof m === "object" ? m : { id: String(m == null ? "" : m) }))
+          .filter((m) => typeof m.id === "string" && m.id !== "")
       : [];
     modelLists.set(providerId, models);
     return models;
   }
 
   /**
-   * Combobox de modèle : champ texte LIBRE + champ de filtre + liste déroulante
-   * alimentée par le fournisseur + bouton « rafraîchir » + ligne d'état.
-   * `onSelect(model)` est appelé à chaque sélection (ou saisie validée).
+   * Métadonnées d'un modèle de la LISTE mises à la forme du DÉTAIL serveur, pour
+   * un pré-remplissage IMMÉDIAT à la sélection (sans attendre un aller-retour).
+   * `detected` reste faux quand le fournisseur n'expose rien : on n'invente
+   * jamais de capacité.
    */
-  function modelCombo(opts) {
-    opts = opts || {};
-    const valueInput = inputText(opts.value || "");
-    valueInput.setAttribute("placeholder", "modèle (saisie libre possible)");
-    valueInput.setAttribute("aria-label", opts.label || "modèle");
-    const filterInput = inputText("");
-    filterInput.setAttribute("placeholder", "filtrer les modèles…");
-    filterInput.setAttribute("aria-label", "filtrer les modèles");
-    const list = h("select", {
-      class: "model-list",
-      attrs: { size: "6", "aria-label": "modèles proposés" },
-    });
-    const status = h("p", { class: "model-status muted" });
-    const refreshBtn = iconButton("refresh", "Rafraîchir", {
-      class: "btn btn--ghost btn--icon",
-      attrs: { title: "Interroger à nouveau le fournisseur" },
-    });
-
-    let providerId = opts.providerId || "";
-    let loading = false;
-
-    function renderOptions() {
-      const all = modelLists.get(providerId) || [];
-      const filter = filterInput.value.trim().toLowerCase();
-      const visible = filter ? all.filter((m) => m.toLowerCase().includes(filter)) : all;
-      list.replaceChildren();
-      for (const m of visible) list.append(h("option", { value: m, text: m, attrs: { title: m } }));
-      if (valueInput.value && !visible.includes(valueInput.value)) {
-        list.prepend(h("option", { value: valueInput.value, text: valueInput.value }));
-      }
-      list.value = valueInput.value;
-      if (!loading) {
-        status.textContent = all.length
-          ? `${visible.length} / ${all.length} modèle(s)`
-          : "Aucun modèle listé — saisissez l'identifiant à la main.";
-      }
-    }
-
-    async function load(force) {
-      if (!providerId) {
-        list.replaceChildren();
-        status.textContent = "";
-        return;
-      }
-      loading = true;
-      status.textContent = "Interrogation du fournisseur…";
-      try {
-        await fetchProviderModels(providerId, force);
-      } catch (err) {
-        modelLists.delete(providerId);
-        status.textContent = (err && err.message) || "Fournisseur injoignable.";
-      } finally {
-        loading = false;
-      }
-      renderOptions();
-    }
-
-    list.addEventListener("change", () => {
-      valueInput.value = list.value;
-      if (opts.onSelect) opts.onSelect(list.value);
-    });
-    filterInput.addEventListener("input", renderOptions);
-    valueInput.addEventListener("change", () => {
-      if (opts.onSelect) opts.onSelect(valueInput.value.trim());
-    });
-    refreshBtn.addEventListener("click", () => {
-      void load(true);
-    });
-
-    const wrap = h(
-      "div",
-      { class: "model-combo" },
-      h("div", { class: "model-combo-top" }, valueInput, refreshBtn),
-      filterInput,
-      list,
-      status,
-    );
-
-    void load(false);
-
-    return {
-      wrap,
-      getValue: () => valueInput.value.trim(),
-      setValue: (v) => {
-        valueInput.value = v == null ? "" : String(v);
-        renderOptions();
-      },
-      setProvider: (id) => {
-        providerId = id || "";
-        renderOptions();
-        void load(false);
-      },
-    };
-  }
-
-  /**
-   * Champ modèle compact pour une ligne de repli : `<input list>` alimenté par
-   * les modèles du fournisseur choisi (filtrage natif + saisie libre).
-   */
-  function modelInputWithSuggestions(providerId, value) {
-    const input = inputText(value);
-    input.setAttribute("placeholder", "modèle");
-    input.setAttribute("aria-label", "modèle du repli");
-    const listId = nextId("models");
-    input.setAttribute("list", listId);
-    const datalist = h("datalist", { attrs: { id: listId } });
-
-    async function load(id) {
-      datalist.replaceChildren();
-      if (!id) return;
-      try {
-        const models = await fetchProviderModels(id, false);
-        for (const m of models) datalist.append(h("option", { value: m }));
-      } catch {
-        /* Fournisseur injoignable : la saisie libre reste possible. */
-      }
-    }
-    void load(providerId);
-
-    return { input, datalist, setProvider: load };
+  function listModelInfo(model, providerId) {
+    if (!model || typeof model !== "object") return null;
+    const detected =
+      typeof model.contextWindow === "number" ||
+      typeof model.maxOutputTokens === "number" ||
+      !!model.capabilities ||
+      Array.isArray(model.reasoningLevels);
+    return { ...model, providerId, detected };
   }
 
   // ════════════════════════════════════════════════════════════════════════
@@ -2086,13 +1988,17 @@ import {
    * conversion n'est dupliquée ici. `ignoredEmpty()` compte les replis écartés
    * pour pouvoir prévenir l'utilisateur au lieu de les supprimer en silence.
    *
-   * `opts.onCapabilities(info)` : capacités du modèle PRINCIPAL (ligne 0),
-   * remontées à l'appelant pour pré-remplir contexte / tokens / vision.
+   * `opts.onCapabilities(info, providerId)` : capacités du modèle PRINCIPAL
+   * (ligne 0), remontées à l'appelant pour pré-remplir contexte / tokens /
+   * vision. `opts.onModelChange()` : l'utilisateur a lui-même changé le modèle
+   * principal (l'appelant lève alors la protection des champs déjà saisis).
    */
   function buildStepsEditor(initialSteps, opts) {
     opts = opts || {};
     const wrap = h("div", { class: "steps-editor-wrap" });
     const rows = h("ol", { class: "steps-editor" });
+    /** Ligne (li) → sélecteur de modèle (public/model-picker.js). */
+    const pickers = new Map();
     const firstProvider = (state.providers[0] && state.providers[0].id) || "";
     let steps =
       Array.isArray(initialSteps) && initialSteps.length > 0
@@ -2102,12 +2008,14 @@ import {
     /** Relit une ligne du DOM : une saisie en cours n'est jamais perdue. */
     function readRow(li) {
       const providerSel = li.querySelector("select.step-provider-select");
-      const modelInput = li.querySelector("input.step-model-input");
+      const picker = pickers.get(li);
       const reasoningSel = li.querySelector("select.step-reasoning-select");
       const enabledBox = li.querySelector("input.step-enabled-input");
       return {
         providerId: providerSel ? providerSel.value : "",
-        model: modelInput ? modelInput.value.trim() : "",
+        // La valeur enregistrée = l'IDENTIFIANT du modèle (le champ n'affiche
+        // que le libellé lisible quand un modèle est sélectionné).
+        model: picker ? picker.getValue() : "",
         reasoning: reasoningSel ? reasoningSel.value : "off",
         // Absent = ACTIVÉE (rétro-compatible) ; la case est la seule vérité ici.
         enabled: enabledBox ? enabledBox.checked : true,
@@ -2166,9 +2074,33 @@ import {
       providerSel.className = "step-provider-select";
       providerSel.setAttribute("aria-label", `fournisseur — ${role}`);
 
-      const model = modelInputWithSuggestions(step.providerId || providerSel.value, step.model);
-      model.input.className = "step-model-input";
-      model.input.setAttribute("aria-label", `modèle — ${role}`);
+      // Sélecteur de modèle (combobox : recherche, filtres, tri, détail, récents).
+      // Aucun appel réseau propre : `fetchProviderModels` lui est injecté, et la
+      // sélection remonte ici (`onSelect` / `onCommit`) pour la détection.
+      const model = createModelPicker({
+        providerId: step.providerId || providerSel.value,
+        value: step.model,
+        label: `modèle — ${role}`,
+        providerLabel,
+        loadModels: fetchProviderModels,
+        onSelect: (picked) => {
+          // 1) l'utilisateur a changé le modèle PRINCIPAL : les champs du service
+          //    ne sont plus protégés (le pré-remplissage peut de nouveau écrire).
+          // 2) pré-remplissage immédiat avec les métadonnées de la LISTE (aucun
+          //    appel réseau), puis détection serveur (niveaux de réflexion).
+          if (index === 0 && typeof opts.onModelChange === "function") opts.onModelChange();
+          if (index === 0 && typeof opts.onCapabilities === "function") {
+            opts.onCapabilities(listModelInfo(picked, providerSel.value), providerSel.value);
+          }
+          void detect(true);
+        },
+        onCommit: (modelId) => {
+          if (index === 0 && typeof opts.onModelChange === "function") opts.onModelChange();
+          void detect(modelId !== "");
+        },
+      });
+      model.root.classList.add("step-model-picker");
+      pickers.set(li, model);
 
       const reasoningSel = buildSelect(reasoningOptions(null), step.reasoning || "off");
       reasoningSel.className = "step-reasoning-select";
@@ -2187,7 +2119,7 @@ import {
        */
       async function detect(userAction) {
         const providerId = providerSel.value;
-        const modelId = model.input.value.trim();
+        const modelId = model.getValue();
         hint.hidden = true;
         if (!providerId || !modelId) return;
         try {
@@ -2200,7 +2132,9 @@ import {
           const preserve =
             reasoningSel.dataset.touched === "1" || (step.reasoning && step.reasoning !== "off");
           const note = info.detected ? applyDetectedReasoning(reasoningSel, info, preserve) : null;
-          if (userAction && index === 0 && typeof opts.onCapabilities === "function") opts.onCapabilities(info);
+          if (userAction && index === 0 && typeof opts.onCapabilities === "function") {
+            opts.onCapabilities(info, providerId);
+          }
           hint.textContent = note || info.note || "réflexion non exposée — liste standard.";
           hint.hidden = hint.textContent === "";
         } catch (err) {
@@ -2213,8 +2147,6 @@ import {
         model.setProvider(providerSel.value);
         void detect(true);
       });
-      model.input.addEventListener("change", () => void detect(true));
-      model.input.addEventListener("blur", () => void detect(true));
 
       const tools = stepMoveTools(index, steps.length, role, move);
       const removeBtn = h("button", {
@@ -2231,13 +2163,14 @@ import {
         tools.down.hidden = true;
       }
 
-      li.append(providerSel, model.input, model.datalist, reasoningSel, tools.wrap, hint);
+      li.append(providerSel, model.root, reasoningSel, tools.wrap, hint);
       if (step.model) void detect(false);
       return li;
     }
 
     function draw() {
       rows.replaceChildren();
+      pickers.clear(); // les lignes (et leurs sélecteurs) sont reconstruites
       steps.forEach((step, index) => rows.append(makeRow(step, index)));
     }
 
@@ -2261,7 +2194,7 @@ import {
           ]);
           draw();
           const lastRow = rows.lastElementChild;
-          const input = lastRow && lastRow.querySelector("input.step-model-input");
+          const input = lastRow && lastRow.querySelector("input.mp-input");
           if (input) input.focus();
         },
       },
@@ -2320,7 +2253,18 @@ import {
         text: "La 1re étape est le principal ; les suivantes sont les replis, essayés dans cet ordre. Glissez la poignée ⠿ ou utilisez les flèches ↑/↓ (clavier, mobile).",
       }),
     );
-    const stepsEditor = buildStepsEditor(editing ? serviceToSteps(service) : [], { onCapabilities });
+    /**
+     * Champs « TOUCHÉS » par l'utilisateur (règle de préservation) : un champ
+     * qu'il a saisi lui-même n'est JAMAIS écrasé par une détection de modèle.
+     * À l'ÉDITION d'un service existant, les valeurs affichées viennent de son
+     * propre enregistrement : elles sont protégées d'emblée — sauf s'il change
+     * lui-même le modèle de l'étape principale (elles décrivaient l'ancien).
+     */
+    const touched = { context: editing, maxOut: editing, vision: editing };
+    const stepsEditor = buildStepsEditor(editing ? serviceToSteps(service) : [], {
+      onCapabilities,
+      onModelChange,
+    });
     form.append(stepsEditor.wrap);
 
     // Capacités
@@ -2337,38 +2281,102 @@ import {
     const visionBox = checkbox(editing ? !!service.vision : false, "Vision (entrée image)");
     form.append(visionBox.wrap);
 
+    // ⚠️ Seules les saisies d'ORIGINE UTILISATEUR posent le drapeau : une
+    // écriture programmatique (pré-remplissage) ne doit jamais se protéger
+    // elle-même, sinon le second passage de détection ne corrigerait plus rien.
+    contextInput.addEventListener("input", () => {
+      touched.context = true;
+    });
+    maxOutInput.addEventListener("input", () => {
+      touched.maxOut = true;
+    });
+    visionBox.input.addEventListener("change", () => {
+      touched.vision = true;
+    });
+
     const capStatus = h("p", { class: "model-status muted" });
+
+    /** Retour visuel BREF sur un champ pré-rempli (jamais une animation permanente). */
+    function flashControl(node) {
+      if (!node || !node.classList) return;
+      node.classList.remove("is-prefilled");
+      void node.offsetWidth; // relance l'animation CSS
+      node.classList.add("is-prefilled");
+      setTimeout(() => node.classList.remove("is-prefilled"), 1200);
+    }
+
+    /**
+     * Écrit les valeurs DÉTECTÉES dans les seuls champs non touchés.
+     * Renvoie les noms des champs effectivement proposés (pour la ligne d'état).
+     */
+    function applyPrefill(info) {
+      const plan = planPrefill(info, touched);
+      const written = [];
+      if (plan.contextWindow !== undefined) {
+        const next = String(plan.contextWindow);
+        if (contextInput.value !== next) {
+          contextInput.value = next;
+          flashControl(contextInput);
+        }
+        written.push("contexte");
+      }
+      if (plan.maxOutputTokens !== undefined) {
+        const next = String(plan.maxOutputTokens);
+        if (maxOutInput.value !== next) {
+          maxOutInput.value = next;
+          flashControl(maxOutInput);
+        }
+        written.push("sortie max");
+      }
+      if (plan.vision !== undefined) {
+        if (visionBox.input.checked !== plan.vision) flashControl(visionBox.wrap);
+        visionBox.input.checked = plan.vision;
+        written.push("vision");
+      }
+      return written;
+    }
+
+    /** L'utilisateur change lui-même le modèle principal : la protection tombe. */
+    function onModelChange() {
+      touched.context = false;
+      touched.maxOut = false;
+      touched.vision = false;
+    }
 
     /**
      * Pré-remplit les capacités du service d'après le modèle PRINCIPAL (1re
      * étape), détecté par l'éditeur d'étapes ; aucune valeur n'est imposée.
+     * `providerId` sert uniquement au libellé de la ligne d'état.
+     *
+     * Écart assumé : « outils » et « réflexion » sont de l'INFORMATION (badges
+     * du panneau de détail + ligne d'état). Le service n'a pas de champ
+     * « outils », et la réflexion se règle PAR ÉTAPE (select dédié).
      */
-    function onCapabilities(info) {
+    function onCapabilities(info, providerId) {
       if (!info) {
         capStatus.textContent = "";
         return;
       }
-      if (!info.detected) {
+      if (info.detected !== true) {
         capStatus.textContent =
           info.note || "Capacités non exposées par ce fournisseur — saisissez-les à la main.";
         return;
       }
+      const written = applyPrefill(info);
       const detected = [];
+      if (typeof info.contextWindow === "number") detected.push(`contexte : ${formatNumber(info.contextWindow)}`);
+      if (typeof info.maxOutputTokens === "number") {
+        detected.push(`sortie max : ${formatNumber(info.maxOutputTokens)}`);
+      }
       if (info.capabilities) {
-        visionBox.input.checked = !!info.capabilities.vision;
         detected.push(`vision : ${info.capabilities.vision ? "oui" : "non"}`);
         detected.push(`outils : ${info.capabilities.tools ? "oui" : "non"}`);
         detected.push(`réflexion : ${info.capabilities.thinking ? "oui" : "non"}`);
       }
-      if (typeof info.contextWindow === "number") {
-        contextInput.value = String(info.contextWindow);
-        detected.push(`contexte : ${formatNumber(info.contextWindow)}`);
-      }
-      if (typeof info.maxOutputTokens === "number") {
-        maxOutInput.value = String(info.maxOutputTokens);
-        detected.push(`tokens max : ${formatNumber(info.maxOutputTokens)}`);
-      }
-      capStatus.textContent = `Détecté chez le fournisseur — ${detected.join(" · ")}. Champs pré-remplis, corrigez si besoin.`;
+      const where = providerId ? providerLabel(providerId) : "le fournisseur";
+      const suffix =
+        written.length > 0 ? " Champs pré-remplis, corrigez si besoin." : " Champs déjà saisis conservés.";
+      capStatus.textContent = `Détecté chez ${where} — ${detected.join(" · ")}.${suffix}`;
     }
 
     form.append(capStatus);

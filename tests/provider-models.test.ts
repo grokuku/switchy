@@ -104,6 +104,153 @@ describe("liste des modèles", () => {
   });
 });
 
+describe("métadonnées des modèles (liste)", () => {
+  it("entrée OpenAI complète → label, contexte, sortie max et capacités", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() =>
+      jsonResponse({
+        data: [
+          {
+            id: "claude-opus-5-5[1m]",
+            display_name: "Claude Opus 5.5",
+            context_length: 1_000_000,
+            max_completion_tokens: 128_000,
+            input_modalities: ["text", "image"],
+            capabilities: { tools: true, vision: true, reasoning: true },
+            effort: { supported_levels: ["low", "high"] },
+          },
+        ],
+      }),
+    );
+
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.status).toBe(200);
+    expect(res.body.providerId).toBe("openai");
+    expect(res.body.models).toHaveLength(1);
+    expect(res.body.models[0]).toEqual({
+      id: "claude-opus-5-5[1m]",
+      label: "Claude Opus 5.5",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 128_000,
+      capabilities: { vision: true, tools: true, thinking: true },
+      reasoningLevels: ["low", "high"],
+    });
+    expect(mock.calls).toHaveLength(1); // un SEUL appel, quel que soit le nombre de modèles
+  });
+
+  it("découverte absente (ids nus) → champs absents, label = id", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: "gpt-x" }, "gpt-y"] }));
+
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.status).toBe(200);
+    // Aucune valeur inventée : ni contexte, ni capacité, ni niveau de réflexion.
+    expect(res.body.models).toEqual([
+      { id: "gpt-x", label: "gpt-x" },
+      { id: "gpt-y", label: "gpt-y" },
+    ]);
+  });
+
+  it("`max_completion_tokens` est pris en compte (repli de `max_output_tokens`)", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() =>
+      jsonResponse({ data: [{ id: "m", max_completion_tokens: 8192, context_length: 200_000 }] }),
+    );
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.body.models[0].maxOutputTokens).toBe(8192);
+    expect(res.body.models[0].contextWindow).toBe(200_000);
+  });
+
+  it("`max_output_tokens` prime sur `max_completion_tokens`", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() =>
+      jsonResponse({ data: [{ id: "m", max_output_tokens: 4096, max_completion_tokens: 8192 }] }),
+    );
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.body.models[0].maxOutputTokens).toBe(4096);
+  });
+
+  it("`capabilities.tools: false` est respecté (jamais forcé à true)", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() =>
+      jsonResponse({ data: [{ id: "sans-outils", capabilities: { tools: false, vision: false, reasoning: false } }] }),
+    );
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.body.models[0].capabilities).toEqual({ vision: false, tools: false, thinking: false });
+  });
+
+  it("capacité indéterminée (`capabilities` sans `tools`) → tools: true par défaut", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { vision: true } }] }));
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.body.models[0].capabilities).toEqual({ vision: true, tools: true, thinking: false });
+  });
+
+  it("`capabilities` en TABLEAU de chaînes (forme Ollama) est accepté", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: ["completion", "tools", "vision"] }] }));
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.body.models[0].capabilities).toEqual({ vision: true, tools: true, thinking: false });
+  });
+
+  it("entrée sans `id` → ignorée (jamais un modèle vide dans la liste)", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ display_name: "orphelin" }, { id: "ok" }, 42, null] }));
+    const res = await api(env.app).get("/api/providers/openai/models");
+    expect(res.body.models.map((m: { id: string }) => m.id)).toEqual(["ok"]);
+  });
+
+  it("Ollama natif : aucun appel supplémentaire par modèle (pas de métadonnée inventée)", async () => {
+    await seedOllama();
+    mock = installMockFetch(() => jsonResponse({ models: [{ name: "qwen3:8b", size: 1234 }] }));
+    const res = await api(env.app).get("/api/providers/ollama/models");
+    expect(res.body.models[0]).toEqual({ id: "qwen3:8b", label: "qwen3:8b", size: 1234 });
+    expect(mock.calls).toHaveLength(1);
+  });
+
+  it("`?refresh=1` : l'amont n'est appelé QU'UNE fois (zéro appel par modèle)", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() =>
+      jsonResponse({
+        data: [
+          { id: "a", context_length: 1000 },
+          { id: "b", context_length: 2000 },
+          { id: "c", context_length: 3000 },
+        ],
+      }),
+    );
+
+    const res = await api(env.app).get("/api/providers/openai/models?refresh=1");
+    expect(res.status).toBe(200);
+    expect(res.body.models).toHaveLength(3);
+    expect(mock.calls).toHaveLength(1);
+    expect(mock.calls[0].url).toBe("https://api.openai.example/v1/models");
+  });
+
+  it("le détail d'un modèle lit les MÊMES champs que la liste (`display_name`, `max_completion_tokens`)", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() =>
+      jsonResponse({
+        data: [
+          {
+            id: "gpt-6-1",
+            display_name: "GPT 6.1",
+            context_length: 128_000,
+            max_completion_tokens: 16_384,
+            capabilities: { tools: true, vision: true, reasoning: true },
+          },
+        ],
+      }),
+    );
+    const res = await api(env.app).get("/api/providers/openai/models/gpt-6-1");
+    expect(res.status).toBe(200);
+    expect(res.body.model.detected).toBe(true);
+    expect(res.body.model.contextWindow).toBe(128_000);
+    expect(res.body.model.maxOutputTokens).toBe(16_384);
+    expect(res.body.model.capabilities).toEqual({ completion: true, tools: true, thinking: true, vision: true });
+  });
+});
+
 describe("capacités d'un modèle", () => {
   it("Ollama natif : POST /api/show → capacités + taille de contexte pré-remplies", async () => {
     await seedOllama();

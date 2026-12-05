@@ -6,8 +6,19 @@
  *   PUT    /api/providers/:id   → mise à jour (champ vide = inchangé, null = efface)
  *   DELETE /api/providers/:id   → suppression (refusée si un service l'utilise)
  *
- *   GET    /api/providers/:id/models        → modèles exposés (liste déroulante)
+ *   GET    /api/providers/:id/models        → modèles exposés (sélecteur de modèle)
  *   GET    /api/providers/:id/models/:model → capacités d'un modèle (contexte, vision…)
+ *
+ * Forme de la LISTE (stable, enrichie EN PLACE — additif) :
+ *
+ *   { providerId, models: [{ id, label, contextWindow?, maxOutputTokens?,
+ *                            capabilities?: { vision, tools, thinking },
+ *                            reasoningLevels? }] }
+ *
+ * `id` et `label` gardent leur sens d'origine (identifiant wire / libellé
+ * lisible) ; les autres champs ne sont présents que si le fournisseur les
+ * déclare dans la MÊME réponse `GET {baseUrl}/models` — aucun appel
+ * supplémentaire, donc aucun coût réseau par modèle.
  *
  * Les deux routes de découverte interrogent le FOURNISSEUR avec SA clé (jamais
  * celle du client) et sont protégées par l'authentification de Switchy.
@@ -61,7 +72,8 @@ function decodeModel(raw: string): string {
   }
 }
 
-// GET /api/providers/:id/models — liste des modèles du fournisseur.
+// GET /api/providers/:id/models — liste des modèles du fournisseur (avec les
+// métadonnées que le fournisseur expose : contexte, sortie max, capacités).
 router.get("/:id/models", async (req: Request, res: Response) => {
   try {
     const models = await listProviderModels(String(req.params.id), { refresh: wantsRefresh(req) });

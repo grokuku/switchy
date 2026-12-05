@@ -2100,16 +2100,39 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
 .step-editor-row {
   display: grid;
-  /* case on/off · poignée · libellé · fournisseur · modèle · réflexion · outils ↑↓✕ */
+  /* 1re ligne : on/off · poignée · libellé · fournisseur · réflexion · outils
+     2e ligne  : le SÉLECTEUR DE MODÈLE sur toute la largeur (combobox + son
+                 panneau de détail ont besoin de place ; une colonne étroite
+                 les rendrait inutilisables).
+     3e ligne  : l'indice de réflexion. */
   grid-template-columns:
-    auto auto minmax(62px, auto) minmax(150px, 1.1fr) minmax(120px, 1.2fr)
-    minmax(110px, 0.6fr) auto;
+    auto auto minmax(62px, auto) minmax(150px, 1.1fr) minmax(110px, 0.6fr) auto;
+  grid-template-areas:
+    "on grip role provider reasoning tools"
+    "model model model model model model"
+    "hint hint hint hint hint hint";
   gap: 8px;
   align-items: center;
   padding: 8px;
   border: 1px solid var(--switchy-border);
   border-radius: var(--switchy-radius-sm);
   background: color-mix(in srgb, var(--switchy-bg) 65%, transparent);
+}
+
+/* Placement EXPLICITE : l'ordre du DOM reste fournisseur → modèle → réflexion
+   (ordre de lecture et de tabulation), la grille ne dépend pas de cet ordre. */
+.step-editor-row > .step-enabled-input { grid-area: on; }
+.step-editor-row > .step-grip { grid-area: grip; }
+.step-editor-row > .step-role { grid-area: role; }
+.step-editor-row > .step-provider-select { grid-area: provider; }
+.step-editor-row > .step-reasoning-select { grid-area: reasoning; }
+.step-editor-row > .step-tools { grid-area: tools; }
+.step-editor-row > .step-hint { grid-area: hint; }
+
+/* Le sélecteur de modèle (public/model-picker.js) occupe la 2e ligne. */
+.step-editor-row > .model-picker {
+  grid-area: model;
+  min-width: 0;
 }
 
 /* Une case à cocher ne se comporte pas comme un champ texte (jamais étirée). */
@@ -2125,8 +2148,10 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   min-width: 0;
 }
 
-.step-editor-row select,
-.step-editor-row input {
+/* Champs de PREMIER NIVEAU seulement : le sélecteur de modèle porte ses propres
+   champs (`.mp-input`), qui ne doivent pas hériter de ce gabarit. */
+.step-editor-row > select,
+.step-editor-row > input {
   width: 100%;
   padding: 7px 9px;
   border: 1px solid var(--switchy-border);
@@ -2141,9 +2166,8 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   flex: none;
 }
 
-/* Indice de réflexion d'une étape (prend toute la largeur de la ligne). */
+/* Indice de réflexion d'une étape (3e ligne, pleine largeur). */
 .step-hint {
-  grid-column: 1 / -1;
   margin: 0;
   font-size: 12px;
 }
@@ -2191,34 +2215,611 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   gap: 8px;
 }
 
-/* ── Combobox de modèle (formulaire de service) ───────────────────────── */
+/* ── Sélecteur de modèle (formulaire de service) ─────────────────────────
+   Composant `public/model-picker.js`. Aucune couleur en dur : tout passe par
+   les alias `--switchy-*` (donc les 14 presets holaf pilotent le rendu).
+   Icônes : SVG inline uniquement — aucune police d'icônes ni emoji (un glyphe
+   absent s'afficherait en carré « tofu »). */
 
-.model-combo {
-  display: grid;
-  gap: 6px;
-}
-
-.model-combo-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.model-combo-top input {
-  flex: 1 1 auto;
+.model-picker {
+  /* Conteneur de requête : sous ~620 px, le détail passe SOUS la liste
+     (moitié d'écran mobile, ligne d'étape étroite). */
+  container-type: inline-size;
   min-width: 0;
 }
 
-.model-combo select.model-list {
-  width: 100%;
-  min-height: 96px;
-  padding: 4px;
+.mp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+/* Fermé : le champ prend toute la largeur, le détail n'a rien à montrer. */
+.model-picker[data-open="false"] .mp-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+.model-picker[data-open="false"] .mp-detail {
+  display: none;
+}
+
+.mp-field {
+  min-width: 0;
+}
+
+.mp-label {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--switchy-text-muted);
+}
+
+.mp-inputwrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   border: 1px solid var(--switchy-border);
   border-radius: var(--switchy-radius-sm);
-  background: var(--switchy-bg-raised);
+  background: color-mix(in srgb, var(--switchy-bg) 65%, transparent);
+  transition: border-color var(--switchy-fast), box-shadow var(--switchy-fast);
+}
+
+.mp-inputwrap:focus-within {
+  border-color: var(--switchy-accent);
+  box-shadow: var(--switchy-ring);
+}
+
+.mp-icon {
+  display: flex;
+  align-items: center;
+  padding-left: 9px;
+  color: var(--switchy-text-muted);
+  line-height: 1;
+}
+
+.mp-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 2px 8px 0;
+  border: none;
+  background: transparent;
   color: var(--switchy-text);
   font: inherit;
   font-size: 13px;
+}
+
+.mp-input:focus {
+  outline: none;
+}
+
+.mp-input.is-selected {
+  font-weight: 550;
+}
+
+.mp-input::placeholder {
+  color: color-mix(in srgb, var(--switchy-text-muted) 80%, transparent);
+}
+
+.mp-clear {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  margin-right: 4px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--switchy-text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mp-clear:hover {
+  background: var(--switchy-bg-raised);
+  color: var(--switchy-text);
+}
+
+.mp-clear:hover {
+  color: var(--switchy-danger);
+}
+
+.mp-panel {
+  margin-top: 8px;
+  border: 1px solid var(--switchy-border);
+  border-radius: var(--switchy-radius-sm);
+  background: color-mix(in srgb, var(--switchy-bg) 82%, var(--switchy-bg-raised));
+  overflow: hidden;
+}
+
+/* Filtres + tri */
+.mp-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid var(--switchy-line);
+}
+
+.mp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid var(--switchy-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--switchy-text-muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background var(--switchy-fast), border-color var(--switchy-fast), color var(--switchy-fast);
+}
+
+.chip:hover {
+  border-color: var(--switchy-text-muted);
+  color: var(--switchy-text);
+}
+
+.chip[aria-pressed="true"] {
+  background: var(--switchy-accent-soft);
+  border-color: var(--switchy-accent);
+  color: var(--switchy-text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--switchy-accent) 35%, transparent);
+}
+
+.chip-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mp-sort {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--switchy-text-muted);
+}
+
+.mp-sort-select {
+  padding: 3px 6px;
+  border: 1px solid var(--switchy-border);
+  border-radius: 6px;
+  background: var(--switchy-bg-raised);
+  color: var(--switchy-text);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+/* Compteur + aide clavier */
+.mp-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--switchy-line);
+  font-size: 11.5px;
+  color: var(--switchy-text-muted);
+}
+
+.mp-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--switchy-text);
+  font-weight: 600;
+}
+
+.mp-keys {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--switchy-text-muted) 85%, transparent);
+}
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 14px;
+  padding: 0 4px;
+  border: 1px solid var(--switchy-border);
+  border-radius: 4px;
+  background: var(--switchy-bg-raised);
+  font-family: inherit;
+  font-size: 10px;
+  vertical-align: 1px;
+}
+
+/* Liste BORNÉE (~8 lignes visibles) : 61 modèles ne poussent jamais la page. */
+.mp-listwrap {
+  position: relative;
+}
+
+.mp-list {
+  position: relative;
+  max-height: 368px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--switchy-border) transparent;
+}
+
+.mp-fade {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: 1px;
+  height: 18px;
+  border-radius: 0 0 var(--switchy-radius-sm) var(--switchy-radius-sm);
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--switchy-bg) 88%, var(--switchy-bg-raised)));
+  pointer-events: none;
+}
+
+.mp-group-h {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--switchy-bg) 92%, var(--switchy-accent));
+  border-bottom: 1px solid var(--switchy-line);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--switchy-text-muted);
+}
+
+.mp-group-h .mp-group-n {
+  margin-left: auto;
+  font-weight: 600;
+  letter-spacing: 0;
+  color: color-mix(in srgb, var(--switchy-text-muted) 75%, transparent);
+}
+
+.mp-opt {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  scroll-margin: 26px;
+}
+
+.mp-opt + .mp-opt {
+  border-top: 1px solid color-mix(in srgb, var(--switchy-line) 55%, transparent);
+}
+
+.mp-opt:hover {
+  background: var(--switchy-bg-raised);
+}
+
+.mp-opt.is-active {
+  background: var(--switchy-accent-soft);
+  border-left-color: var(--switchy-accent);
+}
+
+.mp-opt.is-selected .mp-name {
+  color: var(--switchy-accent);
+}
+
+.mp-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--switchy-accent);
+  opacity: 0;
+}
+
+.mp-opt.is-selected .mp-check {
+  opacity: 1;
+}
+
+.mp-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mp-name {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: color-mix(in srgb, var(--switchy-text-muted) 88%, transparent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-tags {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tag {
+  padding: 1px 6px;
+  border: 1px solid var(--switchy-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--switchy-bg) 55%, transparent);
+  color: var(--switchy-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tag--out {
+  color: color-mix(in srgb, var(--switchy-text-muted) 80%, transparent);
+}
+
+.tag--ic {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 5px;
+  font-family: inherit;
+}
+
+.mp-opt.is-selected .tag {
+  border-color: var(--switchy-accent-line);
+}
+
+.mp-opt mark {
+  padding: 0 1px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--switchy-accent) 34%, transparent);
+  color: var(--switchy-text);
+}
+
+/* État vide / indisponible */
+.mp-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--switchy-text-muted);
+}
+
+.mp-empty strong {
+  color: var(--switchy-text);
+}
+
+.mp-empty .mp-reset {
+  margin-top: 10px;
+  font-size: 12.5px;
+  padding: 5px 12px;
+}
+
+/* Panneau de détail */
+.mp-detail {
+  border: 1px solid var(--switchy-border);
+  border-radius: var(--switchy-radius-sm);
+  background: color-mix(in srgb, var(--switchy-bg-raised) 60%, var(--switchy-bg));
+  overflow: hidden;
+  min-width: 0;
+}
+
+.mp-detail-h {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--switchy-line);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--switchy-text-muted);
+}
+
+.mp-detail-h span:last-child {
+  margin-left: auto;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  font-size: 10.5px;
+}
+
+.mp-detail-body {
+  padding: 10px;
+}
+
+.mp-detail-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--switchy-text-muted);
+}
+
+.mp-dname {
+  margin: 0 0 1px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.mp-dprov {
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  color: var(--switchy-text-muted);
+}
+
+.mp-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--switchy-line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--switchy-bg) 70%, transparent);
+}
+
+.mp-copy code {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  color: var(--switchy-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mp-copy-btn {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--switchy-border);
+  border-radius: 5px;
+  background: var(--switchy-bg-raised);
+  color: var(--switchy-text-muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.mp-copy-btn:hover {
+  color: var(--switchy-text);
+  border-color: var(--switchy-text-muted);
+}
+
+.mp-copy-btn.is-done {
+  color: var(--switchy-ok);
+  border-color: color-mix(in srgb, var(--switchy-ok) 50%, var(--switchy-border));
+}
+
+.mp-kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 9px 0 0;
+  font-size: 12px;
+}
+
+.mp-kv dt {
+  color: var(--switchy-text-muted);
+}
+
+.mp-kv dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.mp-dbadges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 9px;
+}
+
+.mp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border: 1px solid var(--switchy-line);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--switchy-text-muted);
+  white-space: nowrap;
+}
+
+.mp-badge--on {
+  color: var(--switchy-text);
+  border-color: var(--switchy-accent-line);
+  background: var(--switchy-accent-wash);
+}
+
+.mp-badge--off {
+  opacity: 0.6;
+}
+
+.mp-dnote {
+  margin: 9px 0 0;
+  font-size: 11px;
+  color: var(--switchy-text-muted);
+  line-height: 1.35;
+}
+
+/* Mode COMPACT : sous ~620 px de largeur RÉELLE du composant (ligne d'étape
+   étroite, mobile), le détail passe SOUS la liste, l'aide clavier (décorative,
+   `aria-hidden`) disparaît et les libellés peuvent passer à la ligne. */
+@container (max-width: 620px) {
+  .mp-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mp-list {
+    max-height: 300px;
+  }
+
+  .mp-keys {
+    display: none;
+  }
+
+  .mp-name {
+    white-space: normal;
+    overflow: visible;
+  }
+}
+
+/* Très étroit : les seuls badges NUMÉRIQUES restent (contexte, sortie max),
+   les icônes de capacité sont déjà dans le panneau de détail. */
+@container (max-width: 380px) {
+  .mp-tags .tag--ic {
+    display: none;
+  }
+}
+
+/* Pré-remplissage : retour visuel BREF (jamais une animation permanente). */
+@keyframes mp-flash-field {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--switchy-accent) 55%, transparent);
+    border-color: var(--switchy-accent);
+  }
+  70% {
+    box-shadow: 0 0 0 4px transparent;
+    border-color: var(--switchy-accent);
+  }
+  100% {
+    box-shadow: none;
+  }
+}
+
+.is-prefilled {
+  animation: mp-flash-field 1100ms ease-out;
+  border-radius: var(--switchy-radius-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-prefilled {
+    animation: none;
+  }
 }
 
 .model-status {
@@ -3000,24 +3601,14 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
   .step-editor-row {
     grid-template-columns: auto minmax(0, 1fr);
-  }
-
-  .step-editor-row > .step-grip {
-    grid-column: 1;
-  }
-
-  .step-editor-row > .step-role {
-    grid-column: 2;
-  }
-
-  .step-editor-row > select,
-  .step-editor-row > input,
-  .step-editor-row > .step-tools {
-    grid-column: 1 / -1;
-  }
-
-  .step-editor-row > .step-enabled-input {
-    grid-column: 1;
+    grid-template-areas:
+      "on grip"
+      "role role"
+      "provider provider"
+      "model model"
+      "reasoning reasoning"
+      "tools tools"
+      "hint hint";
   }
 
   .step-tools {
@@ -3030,7 +3621,7 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
     grid-template-columns: 28px minmax(0, 1fr);
   }
 
-  .step-tools {
+  .step--sortable .step-tools {
     grid-column: 2;
   }
 
