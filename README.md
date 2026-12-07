@@ -35,10 +35,17 @@ Objectifs du service :
   `switchy-keys.json`.
 - **API de configuration** (Lot 2) : `GET/POST/PUT/DELETE /api/providers`,
   `GET/POST/PUT/DELETE /api/services`, `GET/POST /api/settings`,
-  `GET/POST/DELETE /api/keys` — protégées par une **clé d'API** (outils) OU une
-  **session d'administration** (navigateur, lot connexion). Aucun « mode
-  amorçage » : l'API n'est jamais ouverte sans l'un des deux. Les secrets ne sont
-  jamais réaffichés.
+  `GET/POST/DELETE /api/keys` — **ADMINISTRATION : session obligatoire** (cookie
+  du navigateur), une clé d'API y est refusée. Les secrets ne sont jamais
+  réaffichés.
+- **Portée des clés d'API** : une clé ne sert qu'à **utiliser les modèles**
+  (`POST /v1/chat/completions`, `GET /v1/models`, `GET /v1/models/:id`,
+  `POST /v1/systemone`, `POST /api/llm/:service`, `POST /api/system/:service`) —
+  clé **ou** session. Tout le reste est ADMIN (session seule) : fournisseurs,
+  services, réglages, clés, journal d'appels, tableau de bord,
+  `/api/native/:provider/*` et le direct `WS /ws/activity`. Il n'existe donc
+  **aucune « clé admin »** : impossible d'escalader par une clé. Aucun « mode
+  amorçage » : l'API n'est jamais ouverte sans identité valide.
 - **Découverte des modèles** : `GET /api/providers/:id/models` (liste pour le
   formulaire de service) et `GET /api/providers/:id/models/:model` (capacités :
   contexte, vision, outils, réflexion). Switchy interroge le fournisseur avec
@@ -70,8 +77,9 @@ npm run dev               # tsx watch (défaut : 0.0.0.0:3008)
 
 La connexion à l'interface se fait par **mot de passe** (un seul compte :
 `admin`), matérialisée par un cookie de session signé HMAC. Les **clés d'API**
-(onglet Réglages / `SWITCHY_API_KEY`) restent le contrat des OUTILS — elles ne se
-confondent pas avec la connexion de l'humain.
+(onglet Réglages / `SWITCHY_API_KEY`) restent le contrat des OUTILS pour
+**utiliser les modèles** — elles ne se confondent pas avec la connexion de
+l'humain et ne donnent **aucun** droit d'administration.
 
 ### Première connexion
 
@@ -231,7 +239,7 @@ l'**interface** (v1) — jamais par édition de fichier à la main.
 | `SWITCHY_PORT` | `3008` | Port (Pi-Web 3000/3005, WebClaw 3006, Libry 3007). |
 | `SWITCHY_DATA_DIR` | `/app/data` | Répertoire de données persistant (volume). |
 | `SWITCHY_RATE_LIMIT_PER_MIN` | `600` | Requêtes/minute/IP. |
-| `SWITCHY_API_KEY` | — | Clé d'API optionnelle (secret) pour les OUTILS, en plus des clés créées dans l'interface. |
+| `SWITCHY_API_KEY` | — | Clé d'API optionnelle (secret) pour les OUTILS — accès aux **modèles** uniquement (routes CHAT), en plus des clés créées dans l'interface. |
 | `SWITCHY_CONCURRENCY` | `3` | Concurrence **par défaut d'un fournisseur** sans `maxConcurrency` propre (à chaud). |
 | `SWITCHY_LOG_LEVEL` | `info` | Niveau de log (à chaud). |
 | `SWITCHY_CALLS_LOG_MODE` | `summary` | Journal d'appels : `off` \| `summary` \| `full`. |

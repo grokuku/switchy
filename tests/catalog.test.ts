@@ -11,19 +11,18 @@ import request from "supertest";
 import { readFileSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { resetCatalogCache } from "../src/catalog-store.js";
-import { makeTestEnv, createApiKey, type TestEnv } from "./helpers.js";
+import { makeTestEnv, type TestEnv, sessionHeaders } from "./helpers.js";
 
 let env: TestEnv;
-let key: string;
 
 beforeEach(async () => {
   env = makeTestEnv();
-  key = await createApiKey(env.app);
+  // Routes ADMIN : c'est la SESSION (et non une clé d'API) qui authentifie.
 });
 
 afterEach(() => env.cleanup());
 
-const auth = (r: request.Test) => r.set("X-API-Key", key);
+const auth = (r: request.Test) => r.set(sessionHeaders(env.app));
 
 const validProvider = (over = {}) => ({
   id: "ollama-cloud",

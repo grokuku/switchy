@@ -6,7 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import request from "supertest";
 import { readFileSync } from "fs";
 import { fileURLToPath } from "url";
-import { makeTestEnv, createApiKey, type TestEnv } from "./helpers.js";
+import { makeTestEnv, createApiKey, type TestEnv, sessionHeaders } from "./helpers.js";
 
 const pkg = JSON.parse(
   readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf-8"),
@@ -32,10 +32,10 @@ describe("GET /health", () => {
   });
 
   it("les compteurs reflètent le catalogue", async () => {
-    const key = await createApiKey(env.app);
+    // Route ADMIN : session obligatoire (une clé d'API y est refusée).
     await request(env.app)
       .post("/api/providers")
-      .set("X-API-Key", key)
+      .set(sessionHeaders(env.app))
       .send({ id: "p1", label: "P1", type: "openai-compatible", baseUrl: "https://example.com/v1" });
     const res = await request(env.app).get("/health");
     expect(res.body.providers).toBe(1);

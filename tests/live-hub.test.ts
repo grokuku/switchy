@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { IncomingMessage } from "http";
-import { makeTestEnv, seedProvider, type TestEnv } from "./helpers.js";
+import { makeTestEnv, seedProvider, sessionHeaders, type TestEnv } from "./helpers.js";
 import { ActivityHub, buildLivePayload, toCallPayload, type LivePayload } from "../src/live/hub.js";
 import { callListenerCount, liveListenerCount, notifyLiveChange } from "../src/live/events.js";
 import { beginCall, endCall } from "../src/llm/inflight-by-key.js";
@@ -247,12 +247,17 @@ describe("transport — handshake et authentification", () => {
     expect(big.readUInt16BE(2)).toBe(200);
   });
 
-  it("accepte une clé d'API valide et refuse sans identité", () => {
+  it("accepte une SESSION admin, REFUSE une clé d'API et refuse sans identité", () => {
     const url = new URL(ACTIVITY_WS_PATH, "http://localhost");
+    // Le direct « Activité » est une vue d'ADMINISTRATION : une clé d'API n'y
+    // donne AUCUN accès (elle ne sert qu'aux routes CHAT).
+    const { Cookie } = sessionHeaders(env.app);
+    const withSession = { headers: { cookie: Cookie } } as unknown as IncomingMessage;
     const withKey = { headers: { "x-api-key": process.env.SWITCHY_API_KEY } } as unknown as IncomingMessage;
     const anonymous = { headers: {} } as unknown as IncomingMessage;
 
-    expect(isActivityConnectionAuthorized(withKey, url)).toBe(true);
+    expect(isActivityConnectionAuthorized(withSession, url)).toBe(true);
+    expect(isActivityConnectionAuthorized(withKey, url)).toBe(false);
     expect(isActivityConnectionAuthorized(anonymous, url)).toBe(false);
   });
 

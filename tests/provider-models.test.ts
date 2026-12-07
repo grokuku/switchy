@@ -8,7 +8,7 @@
  * liste vide, capacités détectées vs non exposées, et identifiant avec `/`.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { api, makeTestEnv, installMockFetch, seedProvider, jsonResponse, type TestEnv } from "./helpers.js";
+import { admin, api, makeTestEnv, installMockFetch, seedProvider, jsonResponse, type TestEnv } from "./helpers.js";
 
 let env: TestEnv;
 let mock: ReturnType<typeof installMockFetch> | null = null;
@@ -49,7 +49,7 @@ describe("liste des modèles", () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "gpt-x" }, { id: "gpt-y" }, { id: "audio-z" }] }));
 
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.status).toBe(200);
     expect(res.body.models.map((m: { id: string }) => m.id)).toEqual(["gpt-x", "gpt-y", "audio-z"]);
     expect(mock.calls[0].url).toBe("https://api.openai.example/v1/models");
@@ -62,7 +62,7 @@ describe("liste des modèles", () => {
       jsonResponse({ models: [{ name: "qwen3:8b", model: "qwen3:8b", size: 5_000_000 }, { name: "llama3.3" }] }),
     );
 
-    const res = await api(env.app).get("/api/providers/ollama/models");
+    const res = await admin(env.app).get("/api/providers/ollama/models");
     expect(res.status).toBe(200);
     expect(res.body.models.map((m: { id: string }) => m.id)).toEqual(["qwen3:8b", "llama3.3"]);
     expect(mock.calls[0].url).toBe("https://ollama.example/api/tags");
@@ -72,7 +72,7 @@ describe("liste des modèles", () => {
   it("liste vide → 200 avec un tableau vide (pas d'erreur)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [] }));
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.status).toBe(200);
     expect(res.body.models).toEqual([]);
   });
@@ -82,7 +82,7 @@ describe("liste des modèles", () => {
     mock = installMockFetch(() => {
       throw new Error("ECONNREFUSED");
     });
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.status).toBe(502);
     expect(res.body.code).toBe("PROVIDER_UNREACHABLE");
   });
@@ -90,14 +90,14 @@ describe("liste des modèles", () => {
   it("401 amont → 502 PROVIDER_AUTH_ERROR (clé absente ou invalide)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ error: "unauthorized" }, { status: 401 }));
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.status).toBe(502);
     expect(res.body.code).toBe("PROVIDER_AUTH_ERROR");
   });
 
   it("fournisseur inconnu → 404", async () => {
     mock = installMockFetch(() => jsonResponse({ data: [] }));
-    const res = await api(env.app).get("/api/providers/inconnu/models");
+    const res = await admin(env.app).get("/api/providers/inconnu/models");
     expect(res.status).toBe(404);
     expect(res.body.code).toBe("NOT_FOUND");
     expect(mock.calls).toHaveLength(0);
@@ -284,7 +284,7 @@ describe("capacités d'un modèle", () => {
       });
     });
 
-    const res = await api(env.app).get("/api/providers/ollama/models/qwen3:8b");
+    const res = await admin(env.app).get("/api/providers/ollama/models/qwen3:8b");
     expect(res.status).toBe(200);
     expect(res.body.model.detected).toBe(true);
     expect(res.body.model.capabilities).toEqual({ completion: true, tools: true, thinking: true, vision: true });
@@ -297,7 +297,7 @@ describe("capacités d'un modèle", () => {
   it("Ollama natif sans capacité « thinking » → réflexion limitée à « off »", async () => {
     await seedOllama();
     mock = installMockFetch(() => jsonResponse({ capabilities: ["completion"], model_info: {} }));
-    const res = await api(env.app).get("/api/providers/ollama/models/embed");
+    const res = await admin(env.app).get("/api/providers/ollama/models/embed");
     expect(res.status).toBe(200);
     expect(res.body.model.detected).toBe(true);
     expect(res.body.model.capabilities.thinking).toBe(false);
@@ -313,7 +313,7 @@ describe("capacités d'un modèle", () => {
         thinking: { values: [false, "low", "high", "max"], default: "high" },
       }),
     );
-    const res = await api(env.app).get("/api/providers/ollama/models/qwen3:8b");
+    const res = await admin(env.app).get("/api/providers/ollama/models/qwen3:8b");
     expect(res.status).toBe(200);
     expect(res.body.model.reasoningLevels).toEqual(["off", "low", "high", "max"]);
     expect(res.body.model.reasoningDefault).toBe("high");
@@ -324,7 +324,7 @@ describe("capacités d'un modèle", () => {
     mock = installMockFetch(() =>
       jsonResponse({ capabilities: ["thinking"], thinking: { values: ["low", "high"] } }),
     );
-    const res = await api(env.app).get("/api/providers/ollama/models/m");
+    const res = await admin(env.app).get("/api/providers/ollama/models/m");
     expect(res.body.model.reasoningLevels).toEqual(["low", "high"]);
     expect(res.body.model.reasoningDefault).toBeUndefined();
   });
@@ -346,7 +346,7 @@ describe("capacités d'un modèle", () => {
         ],
       });
     });
-    const res = await api(env.app).get("/api/providers/openai/models/deepseek-chat");
+    const res = await admin(env.app).get("/api/providers/openai/models/deepseek-chat");
     expect(res.status).toBe(200);
     expect(res.body.model.detected).toBe(true);
     expect(res.body.model.reasoningLevels).toEqual(["low", "medium", "high"]);
@@ -357,7 +357,7 @@ describe("capacités d'un modèle", () => {
   it("OpenAI-compatible : capacités non exposées → detected=false + note (liste standard, saisie manuelle)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({}));
-    const res = await api(env.app).get("/api/providers/openai/models/gpt-x");
+    const res = await admin(env.app).get("/api/providers/openai/models/gpt-x");
     expect(res.status).toBe(200);
     expect(res.body.model.detected).toBe(false);
     expect(res.body.model.note).toMatch(/non exposées/);
@@ -368,7 +368,7 @@ describe("capacités d'un modèle", () => {
   it("identifiant de modèle encodé avec `/` (route wildcard)", async () => {
     await seedOllama();
     mock = installMockFetch(() => jsonResponse({ capabilities: ["completion"], model_info: {} }));
-    const res = await api(env.app).get("/api/providers/ollama/models/vendor%2Fmodel-x");
+    const res = await admin(env.app).get("/api/providers/ollama/models/vendor%2Fmodel-x");
     expect(res.status).toBe(200);
     expect(res.body.model.model).toBe("vendor/model-x");
     const sent = JSON.parse(mock.calls[0].init.body ?? "{}") as { model?: string };
@@ -380,11 +380,11 @@ describe("compteur de modèles exposé", () => {
   it("fournisseur avec 3 modèles → modelCount: 3 (aucun identifiant dans la réponse)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: 'gpt-x' }, { id: 'gpt-y' }, { id: 'gpt-z' }] }));
-    await api(env.app).get("/api/providers/openai/models");
+    await admin(env.app).get("/api/providers/openai/models");
     mock?.restore();
     mock = null;
 
-    const res = await api(env.app).get("/api/providers");
+    const res = await admin(env.app).get("/api/providers");
     expect(res.status).toBe(200);
     expect(res.body.providers[0].modelCount).toBe(3);
     expect(JSON.stringify(res.body)).not.toContain("gpt-x");
@@ -392,7 +392,7 @@ describe("compteur de modèles exposé", () => {
 
   it("fournisseur sans modèle connu → modelCount: 0", async () => {
     await seedOpenAi();
-    const res = await api(env.app).get("/api/providers");
+    const res = await admin(env.app).get("/api/providers");
     expect(res.status).toBe(200);
     expect(res.body.providers[0].modelCount).toBe(0);
   });

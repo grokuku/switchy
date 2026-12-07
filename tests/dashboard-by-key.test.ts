@@ -10,6 +10,7 @@ import request from "supertest";
 import { writeFileSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -205,7 +206,7 @@ describe("compteur d'appels en vol par clé", () => {
     const pending = ask(secret).then((r) => r);
     await waitFor(() => inFlightFor("yuki") === 1);
 
-    const during = await api(env.app).get("/api/dashboard");
+    const during = await admin(env.app).get("/api/dashboard");
     expect(during.status).toBe(200);
     const rowDuring = (during.body.byKey as Array<{ key: string; inFlight: number }>).find((r) => r.key === "yuki");
     expect(rowDuring?.inFlight).toBe(1);
@@ -214,7 +215,7 @@ describe("compteur d'appels en vol par clé", () => {
     expect((await pending).status).toBe(200);
     await waitFor(() => inFlightFor("yuki") === 0);
 
-    const after = await api(env.app).get("/api/dashboard");
+    const after = await admin(env.app).get("/api/dashboard");
     const rowAfter = (after.body.byKey as Array<{ key: string; inFlight: number }>).find((r) => r.key === "yuki");
     expect(rowAfter?.inFlight).toBe(0);
   });
@@ -240,7 +241,7 @@ describe("GET /api/dashboard — section byKey", () => {
 
     expect((await ask(secret)).status).toBe(200);
 
-    const res = await api(env.app).get("/api/dashboard");
+    const res = await admin(env.app).get("/api/dashboard");
     expect(res.status).toBe(200);
     const byKey = res.body.byKey as Array<{ key: string; calls: number; inFlight: number; tokens: { prompt: number | null } }>;
     const row = byKey.find((r) => r.key === "yuki");
@@ -267,7 +268,7 @@ describe("GET /api/dashboard — section byKey", () => {
       },
     ]);
 
-    const res = await api(env.app).get("/api/dashboard");
+    const res = await admin(env.app).get("/api/dashboard");
     const byKey = res.body.byKey as Array<{ key: string; calls: number; successRate: number | null }>;
     const unknown = byKey.find((r) => r.key === "inconnu");
     const veille = byKey.find((r) => r.key === "veille");
@@ -284,7 +285,7 @@ describe("GET /api/dashboard — section byKey", () => {
     mock = installMockFetch(() => jsonResponse({ choices: [{ message: { content: "ok" } }] }));
     expect((await ask(secret)).status).toBe(200);
 
-    const res = await api(env.app).get("/api/dashboard");
+    const res = await admin(env.app).get("/api/dashboard");
     const body = JSON.stringify(res.body);
     expect(body).not.toContain("switchy_");
     expect(body).not.toContain("switchyk_");
@@ -299,14 +300,14 @@ describe("GET /api/dashboard — section byKey", () => {
     mock = installMockFetch(() => jsonResponse({ choices: [{ message: { content: "ok" } }] }));
     expect((await ask(secret)).status).toBe(200);
 
-    const calls = await api(env.app).get("/api/calls");
+    const calls = await admin(env.app).get("/api/calls");
     expect(calls.status).toBe(200);
     expect(Array.isArray(calls.body.entries)).toBe(true);
 
     const models = await api(env.app).get("/v1/models");
     expect(models.status).toBe(200);
 
-    const dash = await api(env.app).get("/api/dashboard");
+    const dash = await admin(env.app).get("/api/dashboard");
     expect(dash.status).toBe(200);
     expect(dash.body.live).toBeTruthy();
     expect(dash.body.activity).toBeTruthy();

@@ -1,6 +1,7 @@
 /**
- * Routes des clés d'API de Switchy — `/api/keys` (protégées par
- * `requireApiAuth` : session d'administration OU clé d'API).
+ * Routes des clés d'API de Switchy — `/api/keys` (SESSION d'administration
+ * obligatoire : une clé d'API y est refusée — une clé ne sert qu'à utiliser les
+ * modèles, jamais à en créer ou en révoquer une autre).
  *
  *   GET    /api/keys       → liste (aperçu masqué, jamais le secret ni le hash)
  *   POST   /api/keys       → création ; renvoie le SECRET UNE SEULE FOIS

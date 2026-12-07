@@ -13,10 +13,13 @@
  *     cette socket est un canal de lecture, jamais un canal de commande ;
  *   - `Sec-WebSocket-Version` 13 uniquement (tous les navigateurs actuels).
  *
- * AUTHENTIFICATION — même règle que `requireApiAuth` : une SESSION admin
- * (cookie `switchy_session` signé) OU une CLÉ D'API valide (`Bearer` /
- * `X-API-Key`). Le handshake est vérifié AVANT la réponse 101 : sans identité,
- * la socket est refusée (401) — aucun trou d'authentification. Précisions :
+ * AUTHENTIFICATION — SESSION admin UNIQUEMENT (cookie `switchy_session` signé).
+ * ⚠️ Le direct de l'onglet « Activité » est une vue d'ADMINISTRATION : une CLÉ
+ * D'API y est REFUSÉE (une clé ne sert qu'à utiliser les modèles). Le navigateur
+ * envoie son cookie automatiquement au handshake (`new WebSocket(url)` d'une
+ * page same-origin) : l'interface n'a rien à changer. Le handshake est vérifié
+ * AVANT la réponse 101 : sans session valide, la socket est refusée (401).
+ * Précisions :
  *
  *   - la connexion est en LECTURE seule (aucune mutation) → pas de CSRF ;
  *   - le rate-limit d'Express ne s'applique pas aux `upgrade` ; l'exposition est
@@ -27,7 +30,6 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Request } from "express";
-import { extractApiKeys, validateKey } from "../switchy-auth.js";
 import { getSessionFromRequest } from "../session-store.js";
 import { activityHub, type LiveSubscriber } from "./hub.js";
 
@@ -48,8 +50,8 @@ const MAX_INBOUND_FRAME = 64 * 1024;
  *
  * ⚠️ Le rate-limit d'Express ne voit JAMAIS les `upgrade` (ils n'entrent pas
  * dans la pile HTTP). Sans ce seau, un anonyme pouvait ouvrir des milliers de
- * handshakes : chacun déclenchait une validation de clé (potentiellement un
- * `scryptSync` par clé stockée) et faisait grossir l'ensemble des connexions.
+ * handshakes : chacun déclenchait une vérification de session et faisait
+ * grossir l'ensemble des connexions.
  * Le compteur est tenu AVANT l'authentification, par IP.
  */
 export const WS_UPGRADE_RATE_LIMIT = 30;
@@ -138,13 +140,12 @@ function asExpressRequest(req: IncomingMessage, url: URL): Request {
 }
 
 /**
- * L'appelant est-il autorisé à ouvrir le direct ? Même règle que
- * `requireApiAuth` : clé d'API valide OU session admin valide.
+ * L'appelant est-il autorisé à ouvrir le direct ? SESSION admin valide
+ * UNIQUEMENT (aucune clé d'API : c'est une vue d'administration).
  * Exporté PUR (aucune socket) pour être testable sans réseau.
  */
 export function isActivityConnectionAuthorized(req: IncomingMessage, url: URL): boolean {
   const expressReq = asExpressRequest(req, url);
-  if (extractApiKeys(expressReq).some((candidate) => validateKey(candidate))) return true;
   return getSessionFromRequest(expressReq) !== null;
 }
 
@@ -293,13 +294,10 @@ export function attachActivityWs(server: Server): () => void {
       return;
     }
 
-    // ── Seau anti-abus AVANT l'authentification (le rate-limit HTTP ne voit
-    // pas les `upgrade`) ──
-
-
-    // ── Authentification AVANT le 101 ──
+    // ── Authentification AVANT le 101 : SESSION uniquement (une clé d'API est
+    // refusée : c'est une vue d'administration) ──
     if (!isActivityConnectionAuthorized(req, url)) {
-      rejectUpgrade(socket, 401, "UNAUTHORIZED", "authentication required");
+      rejectUpgrade(socket, 401, "SESSION_REQUIRED", "an admin session is required");
       return;
     }
 

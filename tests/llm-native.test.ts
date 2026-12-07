@@ -5,7 +5,7 @@
  * un passthrough fidèle. Aucun réseau : `fetch` est mocké.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { api, makeTestEnv, installMockFetch, seedProvider, jsonResponse, type TestEnv } from "./helpers.js";
+import { admin, api, makeTestEnv, installMockFetch, seedProvider, jsonResponse, type TestEnv } from "./helpers.js";
 
 let env: TestEnv;
 let mock: ReturnType<typeof installMockFetch> | null = null;
@@ -34,7 +34,7 @@ describe("relais natif — /api/native/:providerId/*", () => {
       jsonResponse({ models: [{ name: "deepseek-v3.1:671b", model: "deepseek-v3.1:671b" }] }),
     );
 
-    const res = await api(env.app).get("/api/native/ollama-cloud/api/tags");
+    const res = await admin(env.app).get("/api/native/ollama-cloud/api/tags");
     expect(res.status).toBe(200);
     expect(res.body.models[0].name).toBe("deepseek-v3.1:671b");
     expect(mock.calls).toHaveLength(1);
@@ -54,7 +54,7 @@ describe("relais natif — /api/native/:providerId/*", () => {
       return jsonResponse({ models: [] });
     });
 
-    const res = await api(env.app)
+    const res = await admin(env.app)
       .post("/api/native/ollama-local/api/show")
       .send({ name: "qwen3:8b" });
     expect(res.status).toBe(200);
@@ -74,11 +74,11 @@ describe("relais natif — /api/native/:providerId/*", () => {
     });
     mock = installMockFetch(() => jsonResponse({ ok: true }));
 
-    const res = await api(env.app).get("/api/native/p1/api/tags?limit=10");
+    const res = await admin(env.app).get("/api/native/p1/api/tags?limit=10");
     expect(res.status).toBe(200);
     expect(mock.calls[0].url).toBe("https://p1.example/api/tags?limit=10");
 
-    const unknown = await api(env.app).get("/api/native/inconnu/api/tags");
+    const unknown = await admin(env.app).get("/api/native/inconnu/api/tags");
     expect(unknown.status).toBe(404);
     expect(unknown.body.code).toBe("NOT_FOUND");
     expect(mock.calls).toHaveLength(1);
@@ -94,7 +94,7 @@ describe("relais natif — /api/native/:providerId/*", () => {
     });
     mock = installMockFetch(() => jsonResponse({}));
 
-    const res = await api(env.app).get("/api/native/p1/api/../../etc/passwd");
+    const res = await admin(env.app).get("/api/native/p1/api/../../etc/passwd");
     expect(res.status).toBe(400);
     expect(res.body.code).toBe("VALIDATION_ERROR");
     expect(mock.calls).toHaveLength(0);

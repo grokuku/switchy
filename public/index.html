@@ -355,6 +355,10 @@
         <div class="card-b">
           <p class="muted">Clés nommées et révocables. Le secret complet n'est
             affiché qu'une seule fois, à la création — conservez-le en lieu sûr.</p>
+          <p class="muted">Une clé sert uniquement à <strong>utiliser les modèles</strong>
+            (<code>/v1/*</code>, <code>/api/llm</code>, <code>/api/system</code>) :
+            l'administration du service — fournisseurs, services, réglages, clés,
+            journal — reste réservée à cette session.</p>
           <form id="key-form" class="form-row">
             <div class="field field--grow">
               <label for="key-name">Nom de la nouvelle clé</label>

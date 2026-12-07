@@ -13,6 +13,7 @@ import {
 } from "../src/llm/reasoning.js";
 import type { ProviderRecord, ReasoningLevel, ServiceStep } from "../src/catalog-store.js";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -203,7 +204,7 @@ describe("relais — injection effective du niveau de réflexion", () => {
 
   it("le niveau « max » est accepté par la validation du catalogue", async () => {
     await seedProvider(env.app, { id: "p1", label: "P1", type: "openai-compatible", baseUrl: "https://p1.example/v1" });
-    const res = await api(env.app).post("/api/services").send({
+    const res = await admin(env.app).post("/api/services").send({
       name: "svc-max",
       description: "",
       principal: { providerId: "p1", model: "m", reasoning: "max" },

@@ -7,21 +7,20 @@ import request from "supertest";
 import { readFileSync, statSync, writeFileSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { makeTestEnv, createApiKey, type TestEnv } from "./helpers.js";
+import { makeTestEnv, type TestEnv, sessionHeaders } from "./helpers.js";
 import { readSettingsFile, resetSettingsCache } from "../src/settings-store.js";
 import { DEFAULT_ADMIN_PASSWORD } from "../src/session-store.js";
 
 let env: TestEnv;
-let key: string;
 
 beforeEach(async () => {
   env = makeTestEnv();
-  key = await createApiKey(env.app);
+  // Routes ADMIN : c'est la SESSION (et non une clé d'API) qui authentifie.
 });
 
 afterEach(() => env.cleanup());
 
-const auth = (r: request.Test) => r.set("X-API-Key", key);
+const auth = (r: request.Test) => r.set(sessionHeaders(env.app));
 
 /** Réglage par nom dans la réponse groupée. */
 function findSetting(groups: Array<{ id: string; settings: Record<string, unknown>[] }>, name: string) {

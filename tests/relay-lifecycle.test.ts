@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
-import { api, makeTestEnv, installMockFetch, seedProvider, seedService, step, jsonResponse, waitFor, type TestEnv } from "./helpers.js";
+import { admin, api, makeTestEnv, installMockFetch, seedProvider, seedService, step, jsonResponse, waitFor, type TestEnv } from "./helpers.js";
 import { setAdminPassword, verifyAdminPassword } from "../src/session-store.js";
 import { settingsFilePath, resetSettingsCache } from "../src/settings-store.js";
 import { instrumentStream, relayServiceChat, UpstreamFailure } from "../src/llm/relay.js";
@@ -174,10 +174,10 @@ describe("relais natif : mêmes places que les services", () => {
     env = makeTestEnv();
     await seed();
     mock = installMockFetch(() => { throw new Error("network down"); });
-    const res = await api(env.app).post("/api/native/p/api/chat").send({ model: "m" });
+    const res = await admin(env.app).post("/api/native/p/api/chat").send({ model: "m" });
     expect(res.status).toBe(500);
     expect(llmSlots.getStats().active).toBe(0);
-    const log = await api(env.app).get("/api/calls");
+    const log = await admin(env.app).get("/api/calls");
     expect(log.body.entries[0]).toMatchObject({ result: "error", reason: "network_error", provider: "p" });
   });
   it("retourne 429 si le compte est déjà saturé par un service", async () => {
@@ -185,7 +185,7 @@ describe("relais natif : mêmes places que les services", () => {
     await seed();
     const held = await llmSlots.acquire(request);
     mock = installMockFetch(() => jsonResponse({ done: true }));
-    const res = await api(env.app).post("/api/native/p/api/chat").send({ model: "m", messages: [] });
+    const res = await admin(env.app).post("/api/native/p/api/chat").send({ model: "m", messages: [] });
     expect(res.status).toBe(429);
     expect(res.body.code).toBe("QUEUE_FULL");
     expect(res.headers["retry-after"]).toBe("5");
@@ -198,7 +198,7 @@ describe("relais natif : mêmes places que les services", () => {
     await seed();
     let source!: ReadableStreamDefaultController<Uint8Array>;
     mock = installMockFetch(() => new Response(new ReadableStream<Uint8Array>({ start(c) { source = c; } }), { headers: { "content-type": "application/x-ndjson" } }));
-    const first = api(env.app).post("/api/native/p/api/generate").send({ model: "m" }).then(r => r);
+    const first = admin(env.app).post("/api/native/p/api/generate").send({ model: "m" }).then(r => r);
     await waitFor(() => mock!.calls.length === 1);
     expect(llmSlots.getStats().active).toBe(1);
     const second = await api(env.app).post("/api/llm/s").send({ messages: [] });

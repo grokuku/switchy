@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -217,15 +218,15 @@ describe("rolling — hors mode rolling, comportement INCHANGÉ", () => {
 
   it("le champ `rolling` est accepté et relu par l'API des services", async () => {
     await seedChain(true);
-    const res = await api(env.app).get("/api/services");
+    const res = await admin(env.app).get("/api/services");
     const chat = res.body.services.find((s: { name: string }) => s.name === "chat");
     expect(chat.rolling).toBe(true);
 
-    const off = await api(env.app).put("/api/services/chat").send({ rolling: false });
+    const off = await admin(env.app).put("/api/services/chat").send({ rolling: false });
     expect(off.status).toBe(200);
     expect(off.body.service.rolling).toBe(false);
 
-    const bad = await api(env.app).put("/api/services/chat").send({ rolling: "oui" });
+    const bad = await admin(env.app).put("/api/services/chat").send({ rolling: "oui" });
     expect(bad.status).toBe(400);
     expect(JSON.stringify(bad.body)).toContain("rolling");
   });
@@ -241,7 +242,7 @@ describe("rolling — visibilité", () => {
     release(first);
     await api(env.app).post("/v1/chat/completions").send(chatBody()); // p2 repris par affinité
 
-    const dash = await api(env.app).get("/api/dashboard");
+    const dash = await admin(env.app).get("/api/dashboard");
     expect(dash.status).toBe(200);
     expect(dash.body.activity.loadFallbacks).toBe(1);
     expect(dash.body.activity.affinityHits).toBe(1);

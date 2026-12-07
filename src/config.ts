@@ -85,8 +85,10 @@ export function getKeysFile(): string {
 
 /**
  * Clé d'API optionnelle fournie par l'environnement (secret), acceptée pour les
- * OUTILS en plus des clés nommées créées depuis l'interface. Aucun « mode
- * amorçage » : sans clé valide NI session admin, l'API répond 401.
+ * OUTILS en plus des clés nommées créées depuis l'interface — comme toute clé,
+ * elle ne sert qu'aux routes CHAT (les routes d'administration exigent la
+ * session). Aucun « mode amorçage » : sans clé valide NI session admin, l'API
+ * répond 401.
  */
 export function getApiKey(): string {
   return readEnv("SWITCHY_API_KEY", "");

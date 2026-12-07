@@ -1,5 +1,6 @@
 /**
- * Routes des réglages globaux — `/api/settings` (protégées par la clé d'API).
+ * Routes des réglages globaux — `/api/settings` (SESSION d'administration
+ * obligatoire : une clé d'API y est refusée).
  *
  *   GET  /api/settings → réglages groupés (valeur effective OU secret masqué),
  *                        avec source (env/fichier/défaut), éditable et
@@ -73,8 +74,8 @@ router.get("/", (_req: Request, res: Response) => {
 });
 
 // POST /api/settings — met à jour `$SWITCHY_DATA_DIR/config.json`.
-// CSRF si session ; refusé tant que le mot de passe par défaut n'a pas changé
-// POUR UNE SESSION (les accès scriptés par clé d'API restent inchangés).
+// CSRF (session obligatoire sur ce montage) ; refusé tant que le mot de passe
+// par défaut n'a pas changé.
 router.post("/", requireCsrfForSession, rejectDefaultPassword, (req: Request, res: Response) => {
   const body = (req.body ?? {}) as { settings?: unknown };
   const incoming = body.settings;

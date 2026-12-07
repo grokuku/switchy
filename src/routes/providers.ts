@@ -1,5 +1,6 @@
 /**
- * Routes des fournisseurs — `/api/providers` (protégées par la clé d'API).
+ * Routes des fournisseurs — `/api/providers` (SESSION d'administration
+ * obligatoire : une clé d'API y est refusée).
  *
  *   GET    /api/providers       → liste (clé jamais réaffichée)
  *   POST   /api/providers       → création

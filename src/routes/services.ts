@@ -1,5 +1,6 @@
 /**
- * Routes des services — `/api/services` (protégées par la clé d'API).
+ * Routes des services — `/api/services` (SESSION d'administration
+ * obligatoire : une clé d'API y est refusée, y compris sur `/test`).
  *
  *   GET    /api/services             → liste des services nommés
  *   POST   /api/services             → création (validation : nom unique, providerId existant, bornes)

@@ -14,6 +14,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import request from "supertest";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -248,7 +249,7 @@ describe("non-régression", () => {
 
   it("/api/services expose toujours TOUS les services (désactivés compris)", async () => {
     await seedCatalog();
-    const res = await api(env.app).get("/api/services");
+    const res = await admin(env.app).get("/api/services");
     expect(res.status).toBe(200);
     expect(res.body.services).toHaveLength(3);
   });

@@ -12,6 +12,7 @@ import request from "supertest";
 import { writeFileSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -96,7 +97,7 @@ describe("GET /api/dashboard — protégée et forme complète", () => {
     const call = await api(env.app).post("/api/llm/chat").send({ messages: [] });
     expect(call.status).toBe(200);
 
-    const dash = await api(env.app).get("/api/dashboard");
+    const dash = await admin(env.app).get("/api/dashboard");
     expect(dash.status).toBe(200);
     expect(dash.body.windowHours).toBe(24);
     expect(typeof dash.body.generatedAt).toBe("string");
@@ -253,7 +254,7 @@ describe("état de la file (getter providerStates) — occupées / total / en at
     const waiting = llmSlots.acquire({ service: "s", provider: "p1", limit: 1, prioritaire: false });
     await new Promise((resolve) => setTimeout(resolve, 10));
 
-    const dash = await api(env.app).get("/api/dashboard");
+    const dash = await admin(env.app).get("/api/dashboard");
     const p1 = (dash.body.live.providers as Array<Record<string, unknown>>).find((p) => p.id === "p1");
     const p2 = (dash.body.live.providers as Array<Record<string, unknown>>).find((p) => p.id === "p2");
     expect(p1).toMatchObject({ limit: 1, active: 1, queued: 1, state: "saturated" });
@@ -288,7 +289,7 @@ describe("non-régression de GET /api/calls", () => {
     );
     await api(env.app).post("/api/llm/chat").send({ messages: [] });
 
-    const page = await api(env.app).get("/api/calls?limit=1");
+    const page = await admin(env.app).get("/api/calls?limit=1");
     expect(page.status).toBe(200);
     expect(page.body.total).toBe(2);
     expect(page.body.summary.byFallbackProvider).toEqual({ p2: 1 });

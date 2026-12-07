@@ -23,6 +23,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -258,7 +259,7 @@ describe("test d'étape — une étape désactivée est REFUSÉE", () => {
     await seedServiceWith({ principal: onStep("p1", "model-p1"), fallbacks: [offStep("p2", "model-p2")] });
     mock = installMockFetch(() => jsonResponse({ choices: [{ message: { content: "jamais" } }] }));
 
-    const res = await api(env.app)
+    const res = await admin(env.app)
       .post("/api/services/chat/test")
       .send({ stepIndex: 1, prompt: "ok", maxTokens: 16 });
 
@@ -275,7 +276,7 @@ describe("test d'étape — une étape désactivée est REFUSÉE", () => {
     await seedServiceWith({ principal: onStep("p1", "model-p1"), fallbacks: [offStep("p2", "model-p2")] });
     mock = installMockFetch(() => jsonResponse({ choices: [{ message: { content: "ok" } }] }));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0, maxTokens: 16 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0, maxTokens: 16 });
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
@@ -287,7 +288,7 @@ describe("test d'étape — une étape désactivée est REFUSÉE", () => {
     await seedServiceWith({ principal: offStep("p1", "model-p1"), fallbacks: [onStep("p2", "model-p2")] });
     mock = installMockFetch(() => jsonResponse({ choices: [{ message: { content: "ok" } }] }));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ maxTokens: 16 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ maxTokens: 16 });
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);

@@ -1,11 +1,16 @@
 /**
- * Garde d'authentification de l'API de configuration de Switchy.
+ * Gardes d'authentification de l'API de Switchy.
  *
- * Une requête est autorisée par DEUX origines complémentaires :
- *   1. une CLÉ D'API valide (`Authorization: Bearer` ou `X-API-Key`) — c'est le
- *      contrat des OUTILS (Pi-Web, Yuki, Kinoscribe…) : inchangé ;
- *   2. une SESSION d'administration valide (cookie `switchy_session` signé HMAC)
- *      — c'est la connexion de l'HUMAIN depuis l'interface web.
+ * DEUX gardes, deux PORTÉES (cf. `index.ts`) :
+ *   - `requireApiAuth` — routes CHAT (`/v1/*`, `/api/llm`, `/api/system`) :
+ *     une CLÉ D'API valide (`Authorization: Bearer` ou `X-API-Key`) OU une
+ *     SESSION d'administration (cookie signé HMAC). C'est le contrat des OUTILS
+ *     (Pi-Web, Yuki, Kinoscribe…) : inchangé ;
+ *   - `requireSession` — routes d'ADMINISTRATION (`/api/providers`, `/api/services`,
+ *     `/api/settings`, `/api/keys`, `/api/calls`, `/api/dashboard`, `/api/native`) :
+ *     la SESSION du navigateur UNIQUEMENT. Une clé y est refusée : une clé ne
+ *     sert qu'à UTILISER les modèles, jamais à administrer. Il n'existe donc
+ *     aucune « clé admin » — impossible d'escalader par une clé.
  *
  * ⚠️ Plus de « mode amorçage » : l'API n'est JAMAIS ouverte. Sans clé ni session
  * valide, la réponse est 401 `UNAUTHORIZED` (JSON, jamais l'interface).
@@ -16,8 +21,8 @@
  *
  * Garde-fou mot de passe par défaut : tant que `isPasswordDefault` est vrai, une
  * action SENSIBLE demandée DEPUIS UNE SESSION est refusée en 403
- * `PASSWORD_NOT_CHANGED`. Les accès scriptés restent inchangés ; se connecter,
- * lire et changer le mot de passe restent permis.
+ * `PASSWORD_NOT_CHANGED`. Se connecter, lire et changer le mot de passe restent
+ * permis.
  */
 import { type Request, type Response, type NextFunction } from "express";
 import { extractApiKeys, validateKey, resolveKeyIdentity, recordUsage } from "../switchy-auth.js";
@@ -54,7 +59,10 @@ export function isApiAuthorized(req: Request): boolean {
   return getSessionFromRequest(req) !== null;
 }
 
-/** Exige une clé d'API valide OU une session admin ; 401 sinon. */
+/**
+ * Exige une clé d'API valide OU une session admin ; 401 sinon.
+ * ⚠️ Réservé aux routes CHAT : l'ADMINISTRATION exige `requireSession`.
+ */
 export function requireApiAuth(req: Request, res: Response, next: NextFunction): void {
   for (const candidate of extractApiKeys(req)) {
     // ⚠️ UN SEUL passage : `resolveKeyIdentity` consulte les caches (positif puis
@@ -84,12 +92,12 @@ export function requireApiAuth(req: Request, res: Response, next: NextFunction):
 
 /**
  * Exige une SESSION d'administration valide (cookie signé) et REFUSE une clé
- * d'API. Réservé aux actions qui n'ont de sens que pour l'HUMAIN dans son
- * navigateur — typiquement le changement du mot de passe admin : une clé d'API
- * (contrat des OUTILS) ne doit jamais pouvoir changer le mot de passe admin.
+ * d'API. C'est le garde des routes d'ADMINISTRATION (fournisseurs, services,
+ * réglages, clés, journal, tableau de bord, relais natif) : une clé d'API ne
+ * sert qu'à UTILISER les modèles, jamais à administrer le service.
  *
- * ⚠️ Aucun risque d'enfermement : à l'amorçage, `admin` reste accepté par
- * `POST /api/session/login`, qui émet précisément la session exigée ici.
+ * ⚠️ Aucun risque d'enfermement : `admin` (ou le mot de passe courant) reste
+ * accepté par `POST /api/session/login`, qui émet précisément la session exigée.
  */
 export function requireSession(req: Request, res: Response, next: NextFunction): void {
   if (getSessionFromRequest(req) === null) {
@@ -117,6 +125,9 @@ export function requireCsrf(req: Request, res: Response, next: NextFunction): vo
  * Exige le CSRF UNIQUEMENT quand l'authentification repose sur un cookie de
  * session (auth ambiante). Les appels scriptés (clé en en-tête) n'ont pas de
  * cookie : ils passent — leur contrat reste inchangé.
+ *
+ * ⚠️ Sur les montages d'ADMINISTRATION (`requireSession`), le cookie est par
+ * construction TOUJOURS présent : ce garde y est donc équivalent à `requireCsrf`.
  */
 export function requireCsrfForSession(req: Request, res: Response, next: NextFunction): void {
   if (hasSessionCookie(req)) {

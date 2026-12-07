@@ -26,21 +26,20 @@ import request from "supertest";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { HolafFetch } from "../public/vendor/holaf/holaf-fetch.js";
-import { makeTestEnv, installMockFetch, jsonResponse, createApiKey, type TestEnv } from "./helpers.js";
+import { makeTestEnv, installMockFetch, jsonResponse, type TestEnv, sessionHeaders } from "./helpers.js";
 
 let env: TestEnv;
-let key: string;
 let js: string;
 
 beforeEach(async () => {
   env = makeTestEnv();
-  key = await createApiKey(env.app);
+  // Routes ADMIN : c'est la SESSION (et non une clé d'API) qui authentifie.
   js = (await request(env.app).get("/app.js")).text;
 });
 
 afterEach(() => env.cleanup());
 
-const auth = (r: request.Test) => r.set("X-API-Key", key);
+const auth = (r: request.Test) => r.set(sessionHeaders(env.app));
 
 const validProvider = (over = {}) => ({
   id: "ollama-cloud",

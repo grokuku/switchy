@@ -1,6 +1,6 @@
 /**
- * Tableau de bord d'activité — `GET /api/dashboard` (protégée par la clé ou la
- * session admin).
+ * Tableau de bord d'activité — `GET /api/dashboard` (SESSION d'administration
+ * obligatoire : une clé d'API y est refusée, cf. `src/index.ts`).
  *
  * Réponse UNIQUE pour tout l'onglet « Activité » : l'interface se rafraîchit
  * toutes les ~5 s et évite ainsi de multiplier les appels. Aucune donnée

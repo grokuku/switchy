@@ -1,5 +1,6 @@
 /**
- * Consultation du journal d'appels — `GET /api/calls` (protégée par la clé).
+ * Consultation du journal d'appels — `GET /api/calls` (SESSION d'administration
+ * obligatoire : une clé d'API y est refusée, cf. `src/index.ts`).
  *
  * Pagination : `limit` (défaut 50, max 500), `offset` (défaut 0). Filtres
  * facultatifs : `service` (nom exact), `result` (`ok` | `error` | `aborted` |

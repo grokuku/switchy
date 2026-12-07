@@ -37,6 +37,7 @@ import { join } from "path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -267,7 +268,7 @@ describe("[02] le dernier essai se choisit parmi les tentatives exécutées", ()
     });
     expect(res.status).toBe(200);
 
-    const dash = await api(env.app).get("/api/dashboard");
+    const dash = await admin(env.app).get("/api/dashboard");
     expect(dash.status).toBe(200);
     expect(dash.body.activity.calls).toBe(1);
     expect(dash.body.activity.succeeded).toBe(1);
@@ -338,7 +339,7 @@ describe("[04] la découverte de modèles porte un signal d'abandon", () => {
     await seedChat();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "gpt-x" }] }));
 
-    const res = await api(env.app).get("/api/providers/p1/models");
+    const res = await admin(env.app).get("/api/providers/p1/models");
     expect(res.status).toBe(200);
     expect(mock.calls[0].init.signal).toBeInstanceOf(AbortSignal);
   });
@@ -351,7 +352,7 @@ describe("[04] la découverte de modèles porte un signal d'abandon", () => {
       throw err;
     });
 
-    const res = await api(env.app).get("/api/providers/p1/models");
+    const res = await admin(env.app).get("/api/providers/p1/models");
     expect(res.status).toBe(504);
     expect(res.body.code).toBe("PROVIDER_TIMEOUT");
   });
@@ -399,7 +400,7 @@ describe("[10] une réponse non-JSON est une erreur, pas une liste vide", () => 
       () => new Response("<html><body>portail captif</body></html>", { status: 200, headers: { "content-type": "text/html" } }),
     );
 
-    const res = await api(env.app).get("/api/providers/p1/models");
+    const res = await admin(env.app).get("/api/providers/p1/models");
     expect(res.status).toBe(502);
     expect(res.body.code).toBe("PROVIDER_BAD_RESPONSE");
   });
@@ -408,7 +409,7 @@ describe("[10] une réponse non-JSON est une erreur, pas une liste vide", () => 
     await seedChat();
     mock = installMockFetch(() => new Response("", { status: 200 }));
 
-    const res = await api(env.app).get("/api/providers/p1/models");
+    const res = await admin(env.app).get("/api/providers/p1/models");
     expect(res.status).toBe(200);
     expect(res.body.models).toEqual([]);
   });
@@ -417,7 +418,7 @@ describe("[10] une réponse non-JSON est une erreur, pas une liste vide", () => 
     await seedChat();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "gpt-x" }] }));
 
-    const res = await api(env.app).get("/api/providers/p1/models");
+    const res = await admin(env.app).get("/api/providers/p1/models");
     expect(res.status).toBe(200);
     expect(res.body.models.map((m: { id: string }) => m.id)).toEqual(["gpt-x"]);
   });
@@ -559,14 +560,14 @@ describe("[11] la découverte ne sert pas des données obtenues avec l'ANCIENNE 
       return jsonResponse({ data: [{ id: call === 1 ? "modele-ancienne-cle" : "modele-nouvelle-cle" }] });
     });
 
-    const first = await api(env.app).get("/api/providers/p1/models");
+    const first = await admin(env.app).get("/api/providers/p1/models");
     expect(first.body.models.map((m: { id: string }) => m.id)).toEqual(["modele-ancienne-cle"]);
 
     // Rotation de la clé du fournisseur.
-    const rotated = await api(env.app).put("/api/providers/p1").send({ apiKey: "sk-ROTATED_KEY" });
+    const rotated = await admin(env.app).put("/api/providers/p1").send({ apiKey: "sk-ROTATED_KEY" });
     expect(rotated.status).toBe(200);
 
-    const second = await api(env.app).get("/api/providers/p1/models");
+    const second = await admin(env.app).get("/api/providers/p1/models");
     expect(second.body.models.map((m: { id: string }) => m.id)).toEqual(["modele-nouvelle-cle"]);
     expect(mock.calls).toHaveLength(2);
     // ⚠️ Ni la clé ni son empreinte ne sortent de la découverte.
@@ -579,12 +580,12 @@ describe("[11] la découverte ne sert pas des données obtenues avec l'ANCIENNE 
       await seedChat();
       mock = installMockFetch(() => jsonResponse({ data: [{ id: "m" }] }));
 
-      await api(env.app).get("/api/providers/p1/models");
+      await admin(env.app).get("/api/providers/p1/models");
       expect(modelCatalogCacheSizes().models).toBe(1);
 
       // 30 s + 1 : l'entrée de p1 est périmée quand p2 s'insère.
       vi.setSystemTime(new Date(Date.now() + 31_000));
-      await api(env.app).get("/api/providers/p2/models");
+      await admin(env.app).get("/api/providers/p2/models");
       // Sans purge, la table garderait les deux (croissance sans limite).
       expect(modelCatalogCacheSizes().models).toBe(1);
     } finally {
@@ -630,7 +631,7 @@ describe("[12] la 2ᵉ passe du rolling ne re-journalise pas les étapes écart�
       apiKey: "sk-P3",
       maxConcurrency: 1,
     });
-    await api(env.app).put("/api/providers/p3").send({ enabled: false });
+    await admin(env.app).put("/api/providers/p3").send({ enabled: false });
     await seedService(env.app, {
       name: "chat",
       description: "",

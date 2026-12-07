@@ -315,16 +315,29 @@ describe("POST /api/session/logout", () => {
   });
 });
 
-describe("clés d'API des outils — contrat inchangé", () => {
-  it("une clé d'API valide authentifie SANS cookie ni CSRF", async () => {
+describe("clés d'API des outils — portée : MODÈLES seulement", () => {
+  it("une clé d'API N'authentifie PLUS l'administration → 401 SESSION_REQUIRED", async () => {
+    // ⚠️ CONTRAT INVERSÉ (Lot A « portée des clés ») : avant, une clé valait
+    // administrateur et écrivait les réglages sans CSRF ni garde-fou.
     const key = await createApiKey(env.app, "yuki");
-    const res = await request(env.app).get("/api/services").set("Authorization", `Bearer ${key}`);
-    expect(res.status).toBe(200);
+    const services = await request(env.app).get("/api/services").set("Authorization", `Bearer ${key}`);
+    expect(services.status).toBe(401);
+    expect(services.body.code).toBe("SESSION_REQUIRED");
 
     const csrfCookieMissing = await request(env.app).post("/api/settings").set("X-API-Key", key).send({
       settings: { SWITCHY_CONCURRENCY: "5" },
     });
-    expect(csrfCookieMissing.status).toBe(200);
+    expect(csrfCookieMissing.status).toBe(401);
+    expect(csrfCookieMissing.body.code).toBe("SESSION_REQUIRED");
+  });
+
+  it("la même clé reste acceptée sur les routes CHAT (aucun cookie, aucun CSRF)", async () => {
+    const key = await createApiKey(env.app, "yuki");
+    const models = await request(env.app).get("/v1/models").set("Authorization", `Bearer ${key}`);
+    expect(models.status).toBe(200);
+
+    const viaHeader = await request(env.app).get("/v1/models").set("X-API-Key", key);
+    expect(viaHeader.status).toBe(200);
   });
 });
 

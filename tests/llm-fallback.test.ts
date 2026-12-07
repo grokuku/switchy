@@ -16,6 +16,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync, existsSync, writeFileSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -256,7 +257,7 @@ describe("repli — compteur exposé par GET /api/calls", () => {
 
     await api(env.app).post("/api/llm/chat").send({ messages: [] });
 
-    const page = await api(env.app).get("/api/calls");
+    const page = await admin(env.app).get("/api/calls");
     expect(page.status).toBe(200);
     expect(page.body.summary).toMatchObject({
       windowHours: 24,
@@ -269,7 +270,7 @@ describe("repli — compteur exposé par GET /api/calls", () => {
   });
 
   it("journal absent → summary vide mais bien formé", async () => {
-    const page = await api(env.app).get("/api/calls");
+    const page = await admin(env.app).get("/api/calls");
     expect(page.body.summary).toMatchObject({
       windowHours: 24,
       total: 0,
@@ -285,7 +286,7 @@ describe("repli — compteur exposé par GET /api/calls", () => {
     const old = { ts: new Date().toISOString(), service: "chat", attempt: 1, provider: "p2", model: "m", result: "ok", durationMs: 3 };
     writeFileSync(logFile(), `${JSON.stringify(old)}\n`);
 
-    const page = await api(env.app).get("/api/calls");
+    const page = await admin(env.app).get("/api/calls");
     expect(page.status).toBe(200);
     expect(page.body.entries[0]).toMatchObject({ service: "chat", attempt: 1, provider: "p2", result: "ok" });
     // `attempt > 0` suffit : le repli est compté même sans le champ explicite.

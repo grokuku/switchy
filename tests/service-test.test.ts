@@ -21,6 +21,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -95,7 +96,7 @@ describe("POST /api/services/:name/test — étape ciblée", () => {
     await seedChain();
     mock = installMockFetch(() => jsonResponse({ error: "nope" }, { status: 500 }));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0, prompt: "Réponds uniquement : ok" });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0, prompt: "Réponds uniquement : ok" });
 
     expect(res.status).toBe(200);
     expect(mock.calls).toHaveLength(1);
@@ -114,7 +115,7 @@ describe("POST /api/services/:name/test — étape ciblée", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload("ok"));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 1 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 1 });
 
     expect(res.status).toBe(200);
     expect(mock.calls).toHaveLength(1);
@@ -132,7 +133,7 @@ describe("POST /api/services/:name/test — étape ciblée", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload());
 
-    await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0, prompt: "Réponds uniquement : ok" });
+    await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0, prompt: "Réponds uniquement : ok" });
 
     const sent = JSON.parse(String(mock.calls[0].init.body)) as Record<string, unknown>;
     expect(sent.model).toBe("ollama-model");
@@ -145,7 +146,7 @@ describe("POST /api/services/:name/test — étape ciblée", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload());
 
-    await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0, maxTokens: 100000 });
+    await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0, maxTokens: 100000 });
 
     const sent = JSON.parse(String(mock.calls[0].init.body)) as Record<string, unknown>;
     expect(sent.max_tokens).toBe(256);
@@ -155,7 +156,7 @@ describe("POST /api/services/:name/test — étape ciblée", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload());
 
-    await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0, maxTokens: 16 });
+    await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0, maxTokens: 16 });
 
     expect(JSON.parse(String(mock.calls[0].init.body)).max_tokens).toBe(16);
   });
@@ -166,7 +167,7 @@ describe("POST /api/services/:name/test — chaîne complète", () => {
     await seedChain();
     mock = installMockFetch((url) => (url.includes("ollama.example") ? jsonResponse({ error: "boom" }, { status: 500 }) : okPayload("ok")));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({});
+    const res = await admin(env.app).post("/api/services/chat/test").send({});
 
     expect(res.status).toBe(200);
     expect(mock.calls).toHaveLength(2);
@@ -181,7 +182,7 @@ describe("POST /api/services/:name/test — chaîne complète", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload("ok"));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({});
+    const res = await admin(env.app).post("/api/services/chat/test").send({});
 
     expect(mock.calls).toHaveLength(1);
     expect(res.body.ok).toBe(true);
@@ -195,7 +196,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload());
 
-    const res = await api(env.app).post("/api/services/inexistant/test").send({});
+    const res = await admin(env.app).post("/api/services/inexistant/test").send({});
 
     expect(res.status).toBe(404);
     expect(res.body.code).toBe("NOT_FOUND");
@@ -206,7 +207,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload());
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 2 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 2 });
 
     expect(res.status).toBe(400);
     expect(res.body.code).toBe("VALIDATION_ERROR");
@@ -218,7 +219,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     mock = installMockFetch(() => okPayload());
 
     for (const stepIndex of [-1, 1.5, "0"]) {
-      const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex });
+      const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex });
       expect(res.status).toBe(400);
       expect(res.body.code).toBe("VALIDATION_ERROR");
     }
@@ -229,7 +230,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload());
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ prompt: "   " });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ prompt: "   " });
 
     expect(res.status).toBe(400);
     expect(mock.calls).toHaveLength(0);
@@ -239,7 +240,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload("ok"));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
     const serialized = JSON.stringify(res.body);
     expect(serialized).not.toContain("sk-OLLAMA_SECRET_0001");
     expect(serialized).not.toContain("sk-DEEPSEEK_SECRET_0002");
@@ -251,7 +252,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     await seedChain();
     mock = installMockFetch(() => jsonResponse({ error: "invalid api key sk-SECRET" }, { status: 401 }));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(false);
@@ -265,7 +266,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     await seedChain();
     mock = installMockFetch(() => jsonResponse({ error: "quota", details: "sk-OLLAMA_SECRET_0001" }, { status: 429 }));
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
 
     expect(res.body.error.reason).toBe("quota");
     expect(JSON.stringify(res.body)).not.toContain("sk-OLLAMA_SECRET_0001");
@@ -273,10 +274,10 @@ describe("POST /api/services/:name/test — garde-fous", () => {
 
   it("fournisseur désactivé → erreur honnête, aucun appel", async () => {
     await seedChain();
-    await api(env.app).put("/api/providers/p1").send({ enabled: false });
+    await admin(env.app).put("/api/providers/p1").send({ enabled: false });
     mock = installMockFetch(() => okPayload());
 
-    const res = await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
+    const res = await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
 
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(false);
@@ -288,7 +289,7 @@ describe("POST /api/services/:name/test — garde-fous", () => {
     await seedChain();
     mock = installMockFetch(() => okPayload());
 
-    await api(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
+    await admin(env.app).post("/api/services/chat/test").send({ stepIndex: 0 });
 
     const entries = readLog();
     expect(entries).toHaveLength(1);
@@ -311,7 +312,7 @@ describe("Bascule `enabled` depuis la carte", () => {
     expect(models.status).toBe(200);
     expect((models.body.data as Array<{ id: string }>).map((m) => m.id)).toContain("chat");
 
-    const off = await api(env.app).put("/api/services/chat").send({ enabled: false });
+    const off = await admin(env.app).put("/api/services/chat").send({ enabled: false });
     expect(off.status).toBe(200);
     expect(off.body.service.enabled).toBe(false);
 
@@ -319,10 +320,10 @@ describe("Bascule `enabled` depuis la carte", () => {
     expect((models.body.data as Array<{ id: string }>).map((m) => m.id)).not.toContain("chat");
 
     // Le service reste VISIBLE dans la configuration (l'interface l'atténue).
-    const list = await api(env.app).get("/api/services");
+    const list = await admin(env.app).get("/api/services");
     expect((list.body.services as Array<{ name: string; enabled: boolean }>)[0]).toMatchObject({ name: "chat", enabled: false });
 
-    const on = await api(env.app).put("/api/services/chat").send({ enabled: true });
+    const on = await admin(env.app).put("/api/services/chat").send({ enabled: true });
     expect(on.status).toBe(200);
     expect(on.body.service.enabled).toBe(true);
 
@@ -332,7 +333,7 @@ describe("Bascule `enabled` depuis la carte", () => {
 
   it("un service désactivé n'est plus relayé (503 SERVICE_DISABLED)", async () => {
     await seedChain();
-    await api(env.app).put("/api/services/chat").send({ enabled: false });
+    await admin(env.app).put("/api/services/chat").send({ enabled: false });
     mock = installMockFetch(() => okPayload());
 
     const res = await api(env.app).post("/api/llm/chat").send({ messages: [{ role: "user", content: "salut" }] });

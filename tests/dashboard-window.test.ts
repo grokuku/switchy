@@ -17,7 +17,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { writeFileSync } from "fs";
 import { join } from "path";
-import { api, makeTestEnv, type TestEnv } from "./helpers.js";
+import { admin, api, makeTestEnv, type TestEnv } from "./helpers.js";
 import {
   readAllCallsLog,
   resetCallsLogState,
@@ -77,7 +77,7 @@ function writeLog(entries: CallLogEntry[]): void {
 
 /** `GET /api/dashboard` authentifié ; renvoie le corps (statut vérifié). */
 async function dashboard(query = ""): Promise<Record<string, unknown>> {
-  const res = await api(env.app).get(`/api/dashboard${query}`);
+  const res = await admin(env.app).get(`/api/dashboard${query}`);
   expect(res.status).toBe(200);
   return res.body as Record<string, unknown>;
 }

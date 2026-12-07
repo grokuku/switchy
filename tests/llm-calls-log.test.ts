@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync, writeFileSync, existsSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -113,7 +114,7 @@ describe("journal d'appels — bornes et rétention", () => {
     }
     expect(logLines().length).toBeLessThanOrEqual(5);
 
-    const page = await api(env.app).get("/api/calls");
+    const page = await admin(env.app).get("/api/calls");
     expect(page.status).toBe(200);
     expect(page.body.total).toBeLessThanOrEqual(5);
   });
@@ -162,7 +163,7 @@ describe("journal d'appels — consultation paginée", () => {
 
     await api(env.app).post("/api/llm/chat").send({ messages: [] });
 
-    const page = await api(env.app).get("/api/calls?limit=1");
+    const page = await admin(env.app).get("/api/calls?limit=1");
     expect(page.status).toBe(200);
     expect(page.body.total).toBe(2);
     expect(page.body.limit).toBe(1);
@@ -171,16 +172,16 @@ describe("journal d'appels — consultation paginée", () => {
     expect(page.body.entries[0]).toMatchObject({ attempt: 1, provider: "p2", result: "ok" });
     expect(page.body.entries[0]).not.toHaveProperty("key");
 
-    const rest = await api(env.app).get("/api/calls?limit=10&offset=1");
+    const rest = await admin(env.app).get("/api/calls?limit=10&offset=1");
     expect(rest.body.entries).toHaveLength(1);
     expect(rest.body.entries[0]).toMatchObject({ attempt: 0, provider: "p1", result: "error", status: 500 });
 
-    const filtered = await api(env.app).get("/api/calls?service=autre");
+    const filtered = await admin(env.app).get("/api/calls?service=autre");
     expect(filtered.body.total).toBe(0);
   });
 
   it("journal absent : la route répond 200 avec une page vide", async () => {
-    const page = await api(env.app).get("/api/calls");
+    const page = await admin(env.app).get("/api/calls");
     expect(page.body).toMatchObject({ total: 0, entries: [], limit: 50, offset: 0 });
   });
 });

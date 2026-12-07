@@ -77,11 +77,11 @@ describe("[3] identité depuis le cache (aucun second scrypt)", () => {
     resetAuthCaches();
     verify.mockClear();
 
-    const first = await request(env.app).get("/api/services").set("X-API-Key", key);
+    const first = await request(env.app).get("/v1/models").set("X-API-Key", key);
     expect(first.status).toBe(200);
     expect(verify).toHaveBeenCalledTimes(1);
 
-    const second = await request(env.app).get("/api/services").set("X-API-Key", key);
+    const second = await request(env.app).get("/v1/models").set("X-API-Key", key);
     expect(second.status).toBe(200);
     // Sans correctif : `resolveIdentity` était rappelé hors cache à chaque
     // requête ⇒ 2 scrypt (~200 ms de gel) pour deux requêtes.

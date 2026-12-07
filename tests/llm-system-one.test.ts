@@ -23,6 +23,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
 import {
+  admin,
   api,
   makeTestEnv,
   installMockFetch,
@@ -416,7 +417,7 @@ describe("POST /api/system/:service", () => {
     mock = installMockFetch(() => jsonResponse(DOC_ANSWER));
 
     await api(env.app).post("/api/system/triage").send(systemOneBody());
-    const dashboard = await api(env.app).get("/api/dashboard");
+    const dashboard = await admin(env.app).get("/api/dashboard");
     expect(dashboard.status).toBe(200);
     expect(dashboard.body.activity.calls).toBe(1);
     expect(dashboard.body.activity.attempts).toBe(1);

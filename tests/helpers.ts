@@ -4,9 +4,11 @@ import { join } from "path";
 import type { Express } from "express";
 import request from "supertest";
 import { createApp } from "../src/index.js";
-import { resetSettingsCache } from "../src/settings-store.js";
+import { resetSettingsCache, writeSettings } from "../src/settings-store.js";
 import { resetCatalogCache } from "../src/catalog-store.js";
 import { resetAuthCaches, createKey } from "../src/switchy-auth.js";
+import { CSRF_COOKIE, SESSION_COOKIE, issueSession, isPasswordDefault } from "../src/session-store.js";
+import { hashSecret } from "../src/utils/secret-hash.js";
 import { resetLoginRateLimitForTests } from "../src/routes/session.js";
 import { resetLlmSlots } from "../src/llm/slot-queue.js";
 import { resetCallsLogState } from "../src/llm/calls-log.js";
@@ -28,7 +30,13 @@ export interface TestEnv {
  */
 export const TEST_API_KEY = "switchy_test_tool_key_0000000000000000";
 
-/** Requête supertest pré-authentifiée avec la clé d'outil de test. */
+/**
+ * Requête supertest pré-authentifiée avec la clé d'outil de test.
+ *
+ * ⚠️ PORTÉE : une clé d'API ne sert QU'AUX routes CHAT (`/v1/*`, `/api/llm`,
+ * `/api/system`). Les routes d'ADMINISTRATION la refusent en 401
+ * `SESSION_REQUIRED` : pour celles-ci, utiliser `admin(app)`.
+ */
 export function api(app: Express) {
   const withKey = (test: request.Test): request.Test => test.set("X-API-Key", TEST_API_KEY);
   return {
@@ -37,6 +45,79 @@ export function api(app: Express) {
     put: (url: string) => withKey(request(app).put(url)),
     patch: (url: string) => withKey(request(app).patch(url)),
     delete: (url: string) => withKey(request(app).delete(url)),
+  };
+}
+
+/**
+ * Mot de passe admin des tests qui empruntent la SESSION (jamais le défaut :
+ * le garde-fou `PASSWORD_NOT_CHANGED` refuse les ÉCRITURES tant que `admin`
+ * est en vigueur). Le hash n'est calculé qu'UNE fois par processus (scrypt
+ * ~100 ms, à ne pas payer à chaque test).
+ */
+export const TEST_ADMIN_PASSWORD = "switchy-test-admin-password";
+
+let testPasswordHash: string | null = null;
+function testPasswordHashValue(): string {
+  if (testPasswordHash === null) testPasswordHash = hashSecret(TEST_ADMIN_PASSWORD);
+  return testPasswordHash;
+}
+
+interface TestSession {
+  /** En-tête `Cookie` brut (session + CSRF), posé sur chaque requête. */
+  cookie: string;
+  /** Jeton CSRF de double-submit (mutations). */
+  csrf: string;
+}
+
+const testSessions = new WeakMap<Express, TestSession>();
+
+/**
+ * Session d'administration d'un environnement de test.
+ *
+ * ⚠️ Le jeton est émis par `issueSession()` (le MÊME émetteur que
+ * `POST /api/session/login`, vérifié ensuite par le vrai `requireSession`) : on
+ * évite seulement le coût scrypt du login. Le parcours HTTP complet
+ * (mot de passe + CSRF) est couvert par `session.test.ts`.
+ *
+ * Le mot de passe par défaut est quitté UNE fois par environnement, comme le
+ * ferait un opérateur : sans cela, `rejectDefaultPassword` refuserait les
+ * écritures (`POST /api/providers`, `/api/services`, `/api/settings`, `/api/keys`).
+ */
+function sessionFor(app: Express): TestSession {
+  const cached = testSessions.get(app);
+  if (cached) return cached;
+  if (isPasswordDefault()) writeSettings({ SWITCHY_ADMIN_PASSWORD_HASH: testPasswordHashValue() });
+  const issued = issueSession();
+  const session: TestSession = {
+    cookie: `${SESSION_COOKIE}=${issued.token}; ${CSRF_COOKIE}=${issued.csrfToken}`,
+    csrf: issued.csrfToken,
+  };
+  testSessions.set(app, session);
+  return session;
+}
+
+/**
+ * En-têtes d'authentification du NAVIGATEUR (session + CSRF) pour une requête
+ * construite à la main : `request(app).get(url).set(sessionHeaders(app))`.
+ */
+export function sessionHeaders(app: Express): Record<string, string> {
+  const session = sessionFor(app);
+  return { Cookie: session.cookie, "X-CSRF-Token": session.csrf };
+}
+
+/**
+ * Requête supertest authentifiée par la SESSION d'administration — le client des
+ * routes ADMIN (`/api/providers`, `/api/services`, `/api/settings`, `/api/keys`,
+ * `/api/calls`, `/api/dashboard`, `/api/native`).
+ */
+export function admin(app: Express) {
+  const withSession = (test: request.Test): request.Test => test.set(sessionHeaders(app));
+  return {
+    get: (url: string) => withSession(request(app).get(url)),
+    post: (url: string) => withSession(request(app).post(url)),
+    put: (url: string) => withSession(request(app).put(url)),
+    patch: (url: string) => withSession(request(app).patch(url)),
+    delete: (url: string) => withSession(request(app).delete(url)),
   };
 }
 
@@ -92,15 +173,21 @@ export async function createApiKey(_app: Express, name = "test"): Promise<string
 
 // ── Fixtures du Lot 3 (relais LLM) ──
 
-/** Crée un fournisseur via l'API (authentifiée comme un outil) ; lève si la validation refuse. */
+/**
+ * Crée un fournisseur via l'API, avec la SESSION d'administration (route ADMIN :
+ * une clé d'API y est refusée) ; lève si la validation refuse.
+ */
 export async function seedProvider(app: Express, body: Record<string, unknown>): Promise<void> {
-  const res = await api(app).post("/api/providers").send(body);
+  const res = await admin(app).post("/api/providers").send(body);
   if (res.status !== 201) throw new Error(`seedProvider failed: ${res.status} ${JSON.stringify(res.body)}`);
 }
 
-/** Crée un service via l'API (authentifiée comme un outil) ; lève si la validation refuse. */
+/**
+ * Crée un service via l'API, avec la SESSION d'administration (route ADMIN) ;
+ * lève si la validation refuse.
+ */
 export async function seedService(app: Express, body: Record<string, unknown>): Promise<void> {
-  const res = await api(app).post("/api/services").send(body);
+  const res = await admin(app).post("/api/services").send(body);
   if (res.status !== 201) throw new Error(`seedService failed: ${res.status} ${JSON.stringify(res.body)}`);
 }
 

@@ -19,7 +19,7 @@ import { catalogCounts } from "./catalog-store.js";
 import { checkDataDir } from "./settings-store.js";
 import { describeAdminPasswordState } from "./session-store.js";
 import { errorBody } from "./utils/api-error.js";
-import { requireApiAuth } from "./middleware/api-auth.js";
+import { requireApiAuth, requireSession } from "./middleware/api-auth.js";
 import sessionRouter from "./routes/session.js";
 import providersRouter from "./routes/providers.js";
 import servicesRouter from "./routes/services.js";
@@ -82,20 +82,27 @@ export function createApp(): express.Express {
   // point d'entrée de l'HUMAIN (mot de passe + cookie de session signé HMAC).
   app.use("/api/session", sessionRouter);
 
-  // ── API de configuration (Lot 2) — session d'admin OU clé d'API des outils ──
+  // ── API d'ADMINISTRATION (Lot 2) — SESSION OBLIGATOIRE ──
   // Montée AVANT le statique : `/api/*` garde toujours la priorité (aucune
-  // route API n'est capturée par le service de fichiers). La clé d'API
-  // (`Authorization: Bearer` / `X-API-Key`) reste le contrat des outils ; la
-  // session (cookie) est celui du navigateur.
-  app.use("/api/providers", requireApiAuth, providersRouter);
-  app.use("/api/services", requireApiAuth, servicesRouter);
-  app.use("/api/settings", requireApiAuth, settingsRouter);
-  app.use("/api/keys", requireApiAuth, keysRouter);
+  // route API n'est capturée par le service de fichiers).
+  //
+  // ⚠️ PORTÉE DES CLÉS D'API : une clé ne sert QU'À utiliser les modèles
+  // (routes CHAT ci-dessous). Configurer le service — fournisseurs, services,
+  // réglages, clés, journal, tableau de bord, relais natif — est une action
+  // d'ADMINISTRATION : elle exige la SESSION du navigateur (`requireSession`),
+  // et une clé y est refusée en 401 `SESSION_REQUIRED`. Il n'existe donc AUCUNE
+  // « clé admin » : impossible d'escalader par une clé.
+  // Les ÉCRITURES de ces routeurs portent déjà `requireCsrfForSession` (devenu
+  // effectif : toute requête y est porteuse du cookie de session).
+  app.use("/api/providers", requireSession, providersRouter);
+  app.use("/api/services", requireSession, servicesRouter);
+  app.use("/api/settings", requireSession, settingsRouter);
+  app.use("/api/keys", requireSession, keysRouter);
 
-  // ── Cœur du gateway (Lot 3) ──
-  // Relais LLM (services nommés + replis + concurrence globale + journal),
-  // relais de l'API NATIVE des fournisseurs (découverte des modèles), et
-  // consultation du journal d'appels.
+  // ── Cœur du gateway (Lot 3) — routes CHAT : clé d'API OU session ──
+  // Relais LLM (services nommés + replis + concurrence globale + journal).
+  // ⚠️ `/api/llm` et `/api/system` sont des routes CHAT (elles consomment un
+  // modèle) : la clé d'API y reste acceptée, contrat des outils INCHANGÉ.
   app.use("/api/llm", requireApiAuth, llmRouter);
   // Second TYPE D'API, géré NATIVEMENT (aucune conversion vers le chat) :
   // `POST /api/system/:service` et `POST /v1/systemone` (`model` = nom du
@@ -106,10 +113,14 @@ export function createApp(): express.Express {
   // GET /models + GET /models/:id (liste des services activés). Un SEUL routeur
   // monté : aucun ordre de handler à surveiller entre les deux familles.
   app.use("/v1", requireApiAuth, openaiRouter);
-  app.use("/api/native", requireApiAuth, nativeRouter);
-  app.use("/api/calls", requireApiAuth, callsRouter);
+  // ⚠️ `/api/native/:provider/*` relaie la clé du FOURNISSEUR vers l'amont :
+  // administration (et surface d'attaque) → session obligatoire.
+  app.use("/api/native", requireSession, nativeRouter);
+  // Journal d'appels et tableau de bord d'activité : LECTURE d'administration
+  // (volumétrie, noms de clés, fournisseurs) → session obligatoire.
+  app.use("/api/calls", requireSession, callsRouter);
   // Tableau de bord d'activité : une SEULE requête pour tout l'onglet.
-  app.use("/api/dashboard", requireApiAuth, dashboardRouter);
+  app.use("/api/dashboard", requireSession, dashboardRouter);
 
   // ── Interface web statique (coquille de configuration) ──
   // Montée APRÈS le rate-limit et APRÈS /health et /api/* : `public/` est

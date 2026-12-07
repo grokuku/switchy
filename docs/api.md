@@ -4,20 +4,39 @@ Documente le contrat **réel** du service. Lot 2 : santé, configuration
 (fournisseurs, services, réglages, clés). Le contrat de la passerelle
 (`/api/*` de relais, streaming, journal) sera spécifié au Lot 3.
 
-## Authentification
+## Authentification — PUBLIC / CHAT / ADMIN
 
-Toutes les routes `/api/*` sont protégées par la **clé d'API Switchy**, présentée
-en `Authorization: Bearer <clé>` ou `X-API-Key: <clé>`. En cas d'absence ou de
-clé invalide :
+Trois catégories, trois règles. **Une clé d'API ne sert qu'à UTILISER les
+modèles** : elle n'administre rien. Il n'existe donc **aucune « clé admin »** —
+l'administration exige la **session** du navigateur (cookie `switchy_session`
+signé HMAC, obtenu par `POST /api/session/login`), et c'est tout.
+
+| Catégorie | Routes | Qui y accède |
+| --- | --- | --- |
+| **PUBLIC** | `GET /health`, `POST /api/session/login`, `GET /api/session` | personne / anonyme |
+| **CHAT** | `POST /v1/chat/completions`, `GET /v1/models`, `GET /v1/models/:id`, `POST /v1/systemone`, `POST /api/llm/:service`, `POST /api/system/:service` | **clé d'API** (`Authorization: Bearer` ou `X-API-Key`) **ou** session |
+| **ADMIN** | `/api/providers*`, `/api/services*` (dont `/:name/test`), `/api/settings`, `/api/keys*`, `/api/calls`, `/api/dashboard`, `ANY /api/native/:provider/*`, `WS /ws/activity` | **session uniquement** — une clé est refusée |
+
+Sans identité valide, la réponse est 401 JSON (jamais l'interface). Deux codes
+distincts disent **pourquoi** :
 
 ```json
-{ "error": "Invalid or missing API key", "code": "UNAUTHORIZED", "authRequired": true }
+{ "error": "Authentication required", "code": "UNAUTHORIZED", "authRequired": true }
+```
+```json
+{ "error": "An admin session (browser login) is required for this action", "code": "SESSION_REQUIRED", "authRequired": true }
 ```
 
-**Mode amorçage** : tant qu'AUCUNE clé n'existe (ni dans le fichier de clés, ni
-via `SWITCHY_API_KEY`), l'API est **ouverte**. C'est ce qui permet de tout
-configurer depuis l'interface dès la première ouverture. Dès qu'une clé existe
-(fichier ou environnement), l'accès est exigé.
+- `UNAUTHORIZED` : ni clé valide ni session (routes CHAT) ;
+- `SESSION_REQUIRED` : une clé a bien été présentée, mais la route est
+  d'administration — connectez-vous dans le navigateur.
+
+Les **mutations d'administration** portent en plus le double-submit CSRF
+(`X-CSRF-Token` == cookie `switchy_csrf`, 403 `CSRF_FAILED` sinon).
+
+> ⚠️ Une clé ne peut donc **pas** créer une autre clé, révoquer une clé, changer
+> le `baseUrl` d'un fournisseur, lancer un test facturé (`/api/services/:name/test`),
+> ni lire le catalogue, les réglages, le journal ou le tableau de bord.
 
 ## GET /health
 
@@ -30,7 +49,7 @@ Liveness, aligné sur les autres services de l'écosystème. Public, sans clé.
 - `service` / `status` / `version` : forme historique, inchangée.
 - `providers` / `services` : compteurs du catalogue (Lot 2).
 
-## Fournisseurs — `/api/providers`
+## Fournisseurs — `/api/providers` (ADMIN : session)
 
 | Méthode | Chemin | Effet |
 | --- | --- | --- |
@@ -62,7 +81,7 @@ Sémantique du champ `apiKey` :
 - `null` → efface la clé (sentinelle explicite) ;
 - chaîne non vide → remplace la clé.
 
-## Services — `/api/services`
+## Services — `/api/services` (ADMIN : session)
 
 | Méthode | Chemin | Effet |
 | --- | --- | --- |
@@ -95,7 +114,7 @@ chaîne démarre sur le premier repli actif) ; **toutes** les étapes éteintes 
 (`contextWindow` ∈ [1, 100 000 000], `maxOutputTokens` ∈ [1, 10 000 000],
 `maxConcurrency` ∈ [1, 1000], ≤ 16 replis).
 
-## Réglages — `/api/settings`
+## Réglages — `/api/settings` (ADMIN : session)
 
 | Méthode | Chemin | Effet |
 | --- | --- | --- |
@@ -111,7 +130,7 @@ Corps de `POST` : `{ "settings": { "SWITCHY_CONCURRENCY": "5", "SWITCHY_API_KEY"
 (champ vide = inchangé, `null` = efface). Réglage verrouillé par l'env → `409`
 `LOCKED_BY_ENV` ; valeur invalide → `400` `VALIDATION_ERROR`.
 
-## Clés — `/api/keys`
+## Clés — `/api/keys` (ADMIN : session)
 
 | Méthode | Chemin | Effet |
 | --- | --- | --- |
@@ -122,7 +141,7 @@ Corps de `POST` : `{ "settings": { "SWITCHY_CONCURRENCY": "5", "SWITCHY_API_KEY"
 Les clés sont hachées (**scrypt**, sel par clé) dans
 `$SWITCHY_DATA_DIR/switchy-keys.json` (0600).
 
-## Tableau de bord — `/api/dashboard`
+## Tableau de bord — `/api/dashboard` (ADMIN : session)
 
 | Méthode | Chemin | Effet |
 | --- | --- | --- |
@@ -132,6 +151,17 @@ Les clés sont hachées (**scrypt**, sel par clé) dans
 (jamais de `400`). La fenêtre pilote les agrégats ET les séries ; les blocs
 `live` (« en ce moment ») et `recent` (« les plus récents ») y sont
 **indépendants**.
+
+### Direct `WS /ws/activity` — session obligatoire
+
+Le temps réel de l'onglet « Activité » est poussé par **une seule** socket
+(`GET /ws/activity`, handshake WebSocket RFC 6455, **lecture seule**) : frames
+`snapshot`, `live` et `call`. Elle exige la **SESSION** (cookie `switchy_session`
+signé) : une clé d'API est refusée au handshake (`401 SESSION_REQUIRED`), comme
+sur `GET /api/dashboard`. Le navigateur envoie son cookie automatiquement —
+`new WebSocket(url)` d'une page **same-origin** — donc **l'interface n'a rien à
+changer**. Un client ne reçoit que l'état déjà affiché par `GET /api/dashboard`
+(aucun secret, aucun prompt).
 
 ### Champs
 
@@ -191,7 +221,7 @@ basse (`reason: "retention"`, ou `"no-data"` si le journal est vide) :
 une fenêtre de 90 j sur un journal de 7 j ne doit **jamais** s'afficher comme
 « 83 jours sans appel » — l'interface annonce « données depuis le … ».
 
-## Journal d'appels — `/api/calls`
+## Journal d'appels — `/api/calls` (ADMIN : session)
 
 | Méthode | Chemin | Effet |
 | --- | --- | --- |
@@ -235,7 +265,7 @@ chez le fournisseur suivant, et basculer vers un repli payant masquerait un
 simple problème de configuration. L'échec est alors relayé tel quel et
 journalisé avec `reason: "auth_error"`.
 
-## API « System One » — `/api/system/:service` et `/v1/systemone`
+## API « System One » — `/api/system/:service` et `/v1/systemone` (CHAT : clé ou session)
 
 Second **type d'API**, géré **nativement** : ce n'est pas du chat. Le client
 envoie un `state` (texte ou JSON) et un **schéma de questions typées** ; le
