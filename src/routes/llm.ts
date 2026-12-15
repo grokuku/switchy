@@ -5,6 +5,8 @@
  *
  *   POST /api/llm/:service       → nom de service dans l'URL (canonique)
  *   POST /v1/chat/completions    → compatible OpenAI, `model` = nom du service
+ *   POST /v1/responses           → API « Responses » (même `model` = service),
+ *                                  relais TEL QUEL vers `{baseUrl}/responses`
  *   GET  /v1/models              → liste des services ACTIVÉS au format OpenAI
  *   GET  /v1/models/:id          → détail d'un service (`id` = nom du service)
  *
@@ -22,7 +24,15 @@
 import { Router, type Request, type Response } from "express";
 import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import { relayServiceChat, UpstreamFailure, QueueFullError, QueueTimeoutError, type RelayOutput } from "../llm/relay.js";
+import {
+  relayServiceChat,
+  relayServiceResponses,
+  UpstreamFailure,
+  QueueFullError,
+  QueueTimeoutError,
+  type RelayApi,
+  type RelayOutput,
+} from "../llm/relay.js";
 import { listOpenAiModels, getOpenAiModel } from "../llm/openai-models.js";
 import { ApiError, errorBody } from "../utils/api-error.js";
 import { requestKeyName } from "../middleware/api-auth.js";
@@ -53,7 +63,14 @@ function sendRelay(res: Response, out: RelayOutput): void {
   res.send(out.payload);
 }
 
-async function handleRelay(req: Request, res: Response, serviceName: string, endpoint: string): Promise<void> {
+async function handleRelay(
+  req: Request,
+  res: Response,
+  serviceName: string,
+  endpoint: string,
+  /** Type d'API amont : `chat` (défaut, historique) ou `responses`. */
+  api: Extract<RelayApi, "chat" | "responses"> = "chat",
+): Promise<void> {
   // Déconnexion du client → interruption de l'appel amont et libération du slot.
   const controller = new AbortController();
   res.on("close", () => {
@@ -74,14 +91,17 @@ async function handleRelay(req: Request, res: Response, serviceName: string, end
   };
 
   try {
-    const out = await relayServiceChat({
+    const input = {
       serviceName,
       body: bodyRecord(req.body),
       headers: req.headers,
       signal: controller.signal,
       endpoint,
       keyName,
-    });
+    };
+    // Même relais, même file de slots, même watchdog, même journal : seul le
+    // TYPE d'API change (URL amont, corps, détection du flux).
+    const out = await (api === "responses" ? relayServiceResponses(input) : relayServiceChat(input));
     streaming = out.streaming === true;
     sendRelay(res, out);
   } catch (err) {
@@ -147,6 +167,29 @@ openaiRouter.post("/chat/completions", (req: Request, res: Response) => {
     return;
   }
   void handleRelay(req, res, model.trim(), "POST /v1/chat/completions");
+});
+
+// ── POST /v1/responses — API « Responses » (`model` = nom du service) ──
+// Le client (SDK Pi-Web, `api: "openai-responses"`) PARLE DÉJÀ ce format :
+// Switchy ne traduit RIEN. Il résout le service depuis `body.model`, remplace
+// `model` par celui de l'étape, impose le niveau de réflexion du service sous
+// `reasoning: { effort }` (omis quand le niveau est `off` — jamais `"none"`),
+// relaie vers `{baseUrl}/responses` et recopie le flux SSE octet pour octet.
+// Même garde que `/v1/chat/completions` (clé d'API OU session : c'est du CHAT).
+
+openaiRouter.post("/responses", (req: Request, res: Response) => {
+  const body = bodyRecord(req.body);
+  const model = body.model;
+  if (typeof model !== "string" || model.trim() === "") {
+    const { status, body: error } = errorBody(
+      new ApiError(400, "VALIDATION_ERROR", "model: required, must be the name of a Switchy service", [
+        "model: required — POST /v1/responses expects the name of a service of the Switchy catalog",
+      ]),
+    );
+    res.status(status).json(error);
+    return;
+  }
+  void handleRelay(req, res, model.trim(), "POST /v1/responses", "responses");
 });
 
 // ── GET /v1/models — services ACTIVÉS au format OpenAI ──

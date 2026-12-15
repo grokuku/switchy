@@ -76,11 +76,20 @@ import { llmSlots, QueueFullError, QueueTimeoutError } from "./slot-queue.js";
  *                    streaming (la doc Ollama est explicite : « Returns one JSON
  *                    response; streaming, video, tools, and generation controls
  *                    are not supported »).
+ *   - `responses`  : API « Responses » (`POST {baseUrl}/responses`). Le client
+ *                    (SDK Pi-Web, `api: "openai-responses"`) PARLE DÉJÀ ce
+ *                    format : corps relayé TEL QUEL (`input`, `tools` à plat,
+ *                    `include`, `store`…), au SEUL champ `model` remplacé et au
+ *                    niveau de réflexion près — qui s'impose ici sous la forme
+ *                    `reasoning: { effort: <niveau> }`, et JAMAIS `effort:
+ *                    "none"` (voir `applyResponsesReasoning`). Flux SSE relayé
+ *                    OCTET POUR OCTET.
  *
  * Aucune conversion n'est faite d'un type vers l'autre : un appel System One
- * n'est JAMAIS transformé en appel chat, et réciproquement.
+ * n'est JAMAIS transformé en appel chat, ni un appel « Responses » en appel
+ * « chat completions », et réciproquement.
  */
-export type RelayApi = "chat" | "systemone";
+export type RelayApi = "chat" | "systemone" | "responses";
 
 export interface RelayInput {
   /** Nom du service dans le catalogue. */
@@ -223,7 +232,13 @@ function positiveInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : undefined;
 }
 
-/** Normalise un objet `usage` fournisseur (OpenAI `/v1`, Ollama natif, System One). */
+/** `reasoning_tokens` d'un objet de DÉTAIL (`completion_tokens_details` / `output_tokens_details`). */
+function nestedReasoningTokens(details: unknown): number | undefined {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+  return positiveInt((details as Record<string, unknown>).reasoning_tokens);
+}
+
+/** Normalise un objet `usage` fournisseur (OpenAI `/v1`, Ollama natif, System One, Responses). */
 export function normalizeUsage(raw: unknown): CallLogTokens | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const obj = raw as Record<string, unknown>;
@@ -235,14 +250,14 @@ export function normalizeUsage(raw: unknown): CallLogTokens | undefined {
     positiveInt(obj.completion_tokens) ?? positiveInt(obj.eval_count) ?? positiveInt(obj.output_tokens);
   const totalTokens = positiveInt(obj.total_tokens);
   // Tokens de RÉFLEXION : détaillés par certains fournisseurs (OpenAI/OpenRouter/
-  // DeepSeek) sous `completion_tokens_details.reasoning_tokens`, ou exposés à plat
-  // (`reasoning_tokens`) — le détail PRIME, le plat sert de second recours.
+  // DeepSeek) sous `completion_tokens_details.reasoning_tokens`, par l'API
+  // « Responses » sous `output_tokens_details.reasoning_tokens`, ou exposés à
+  // plat (`reasoning_tokens`) — les DÉTAILS priment, le plat sert de recours.
   // Absent = le fournisseur ne les expose pas (l'interface affiche « — »).
-  const details = obj.completion_tokens_details;
   const reasoningTokens =
-    (details && typeof details === "object" && !Array.isArray(details)
-      ? positiveInt((details as Record<string, unknown>).reasoning_tokens)
-      : undefined) ?? positiveInt(obj.reasoning_tokens);
+    nestedReasoningTokens(obj.completion_tokens_details) ??
+    nestedReasoningTokens(obj.output_tokens_details) ??
+    positiveInt(obj.reasoning_tokens);
   if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined && reasoningTokens === undefined) {
     return undefined;
   }
@@ -254,10 +269,23 @@ export function normalizeUsage(raw: unknown): CallLogTokens | undefined {
   };
 }
 
+/**
+ * `usage` d'un objet JSON de réponse : à plat (`usage`) pour le chat, les API
+ * natives et une réponse « Responses » NON streamée ; imbriqué sous `response`
+ * pour l'évènement terminal d'un flux « Responses » (`response.completed`).
+ */
+function usageOfPayload(obj: Record<string, unknown>): CallLogTokens | undefined {
+  const direct = normalizeUsage(obj.usage);
+  if (direct) return direct;
+  const nested = obj.response;
+  if (!nested || typeof nested !== "object" || Array.isArray(nested)) return undefined;
+  return normalizeUsage((nested as Record<string, unknown>).usage);
+}
+
 function usageFromJsonPayload(text: string): CallLogTokens | undefined {
   try {
-    const obj = JSON.parse(text) as { usage?: unknown };
-    return normalizeUsage(obj?.usage);
+    const obj = JSON.parse(text) as Record<string, unknown> | null;
+    return obj && typeof obj === "object" && !Array.isArray(obj) ? usageOfPayload(obj) : undefined;
   } catch {
     return undefined;
   }
@@ -287,12 +315,42 @@ function abortReason(watchdog: AbortSignal): CallReason {
   return watchdog.aborted ? "watchdog" : "client_disconnect";
 }
 
-function usageFromSseLine(line: string): CallLogTokens | undefined {
+/**
+ * Évènements SSE qui TERMINENT un flux de l'API « Responses ». Contrairement au
+ * chat, il n'y a AUCUN `data: [DONE]` : le flux se termine sur `response.completed`
+ * (ou `response.incomplete`) — le SDK client s'arrête là et referme la requête.
+ */
+const RESPONSES_TERMINAL_EVENTS = new Set(["response.completed", "response.incomplete"]);
+
+interface SseLineSniff {
+  usage: CallLogTokens | undefined;
+  /** L'évènement est TERMINAL pour un flux « Responses ». */
+  terminal: boolean;
+}
+
+const NO_SSE_SNIFF: SseLineSniff = { usage: undefined, terminal: false };
+
+/**
+ * Examine UNE ligne SSE : en extrait l'`usage` et/ou le caractère TERMINAL du
+ * flux. Une seule analyse JSON par ligne (chemin chaud).
+ */
+function sniffSseLine(line: string): SseLineSniff {
   const trimmed = line.trim();
-  if (!trimmed.startsWith("data:")) return undefined;
+  if (!trimmed.startsWith("data:")) return NO_SSE_SNIFF;
   const payload = trimmed.slice(5).trim();
-  if (payload === "" || payload === "[DONE]") return undefined;
-  return usageFromJsonPayload(payload);
+  if (payload === "" || payload === "[DONE]") return NO_SSE_SNIFF;
+  let obj: unknown;
+  try {
+    obj = JSON.parse(payload);
+  } catch {
+    return NO_SSE_SNIFF;
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return NO_SSE_SNIFF;
+  const record = obj as Record<string, unknown>;
+  const usage = usageOfPayload(record);
+  const terminal = typeof record.type === "string" && RESPONSES_TERMINAL_EVENTS.has(record.type);
+  if (!usage && !terminal) return NO_SSE_SNIFF;
+  return { usage, terminal };
 }
 
 /**
@@ -411,8 +469,12 @@ export function instrumentStream(
           while ((idx = buffer.indexOf("\n")) >= 0) {
             const line = buffer.slice(0, idx).replace(/\r$/, "");
             buffer = buffer.slice(idx + 1);
-            const found = usageFromSseLine(line);
-            if (found) usage = found;
+            const found = sniffSseLine(line);
+            if (found.usage) usage = found.usage;
+            // Évènement terminal « Responses » : posé dans le même tour de
+            // boucle que l'`enqueue`, donc AVANT toute fermeture client — même
+            // garantie que `data: [DONE]` (voir la course de fermeture).
+            if (found.terminal) upstreamEnded = true;
           }
           if (buffer.length > USAGE_SNIFF_MAX_CHARS) {
             observing = false;
@@ -461,7 +523,11 @@ export function systemOneEndpointUrl(provider: ProviderRecord): string {
 
 /** URL réellement appelée pour le type d'API demandé. */
 export function upstreamUrl(provider: ProviderRecord, api: RelayApi = "chat"): string {
-  return api === "systemone" ? systemOneEndpointUrl(provider) : joinUrl(provider.baseUrl, "chat/completions");
+  if (api === "systemone") return systemOneEndpointUrl(provider);
+  // « Responses » : MÊME `baseUrl` que le chat (déjà terminé par `/v1`), seul
+  // le suffixe change — c'est l'URL qu'appellerait le client en direct.
+  if (api === "responses") return joinUrl(provider.baseUrl, "responses");
+  return joinUrl(provider.baseUrl, "chat/completions");
 }
 
 /**
@@ -470,7 +536,32 @@ export function upstreamUrl(provider: ProviderRecord, api: RelayApi = "chat"): s
  * JSON, même si le client a mis `stream: true`. Le relais ne trame donc pas.
  */
 function wantsStream(body: Record<string, unknown>, api: RelayApi = "chat"): boolean {
-  return api === "chat" && body.stream === true;
+  return (api === "chat" || api === "responses") && body.stream === true;
+}
+
+/**
+ * Niveau de réflexion IMPOSÉ dans un corps « Responses ».
+ *
+ * ⚠️ RÈGLE DE CETTE API (c'est le piège qui a causé le 400 « reasoning_effort
+ * 'none' » côté chat) : `reasoning.effort` n'accepte PAS `"none"` — l'extinction
+ * s'obtient en OMETTANT le champ `reasoning` (et donc aussi celui du client, que
+ * Switchy écrase : point de contrôle central). Aucun niveau défini par le
+ * service ⇒ mode pass-through, le corps du client reste intact (même règle
+ * qu'en chat). Les autres clés du client dans `reasoning` (`summary`…) sont
+ * CONSERVÉES : seul `effort` est imposé.
+ */
+function applyResponsesReasoning(out: Record<string, unknown>, applied: ReasoningDecision): void {
+  if (applied.level === null) return;
+  if (applied.level === "off") {
+    delete out.reasoning;
+    return;
+  }
+  const current = out.reasoning;
+  const base =
+    current && typeof current === "object" && !Array.isArray(current)
+      ? (current as Record<string, unknown>)
+      : {};
+  out.reasoning = { ...base, effort: applied.wire ?? applied.level };
 }
 
 interface StepParams {
@@ -519,6 +610,12 @@ type StepOutcome =
  *    Petit plus : le rôle `developer` est neutralisé pour un fournisseur Ollama
  *    (sinon HTTP 400).
  *
+ *  - `api: "responses"` : PASSTHROUGH du format « Responses » — copie du corps
+ *    client, `model` remplacé par celui de l'étape, et niveau de réflexion
+ *    imposé sous `reasoning: { effort }` (jamais `"none"`, voir
+ *    `applyResponsesReasoning`). Aucune autre transformation : ni `input`, ni
+ *    `tools`, ni `include`, ni les messages.
+ *
  *  - `api: "systemone"` : PASSTHROUGH STRICT — copie du corps client au SEUL
  *    champ `model` remplacé. `state`, `questions`, `images`, `keep_alive` sont
  *    transmis tels quels (aucune conversion vers des messages de chat). Le
@@ -539,6 +636,10 @@ export function buildUpstreamBody(
   // les appelants directs (tests, appels unitaires) — même fonction, une seule
   // définition de la règle.
   const applied = decision ?? resolveReasoningEffort(step, provider);
+  if (api === "responses") {
+    applyResponsesReasoning(out, applied);
+    return out;
+  }
   if (applied.wire !== null) {
     out.reasoning_effort = applied.wire;
   }
@@ -834,7 +935,8 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
       };
     }
 
-    const streaming = stream || (api === "chat" && (upstream.headers.get("content-type") ?? "").includes("text/event-stream"));
+    const streaming =
+      stream || (api !== "systemone" && (upstream.headers.get("content-type") ?? "").includes("text/event-stream"));
     if (streaming && upstream.body) {
       const payload = instrumentStream(upstream.body, () => attemptSignal.aborted, (report) => {
         logCall({
@@ -1200,6 +1302,14 @@ export async function relayService(input: RelayInput): Promise<RelayOutput> {
  */
 export async function relayServiceChat(input: RelayInput): Promise<RelayOutput> {
   return relayService({ ...input, api: "chat" });
+}
+
+/**
+ * Relaie un appel « Responses » (`POST {baseUrl}/responses`) pour un service
+ * nommé. Le corps du client est déjà dans ce format : rien n'est traduit.
+ */
+export async function relayServiceResponses(input: RelayInput): Promise<RelayOutput> {
+  return relayService({ ...input, api: "responses" });
 }
 
 // ── Test d'UNE étape (interface « Tester », diagnostic de configuration) ──
