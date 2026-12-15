@@ -37,9 +37,116 @@ export function normalizeReasoningLevel(raw: unknown): ReasoningLevel | null {
   return (REASONING_LEVELS as readonly string[]).includes(v) ? (v as ReasoningLevel) : null;
 }
 
-/** Vrai si la valeur est un niveau interne exploitable. */
+/** Vrai si la valeur est un niveau interne exploitable (comparaison STRICTE).
+ *
+ * ⚠️ Réservé à la validation d'une valeur DÉJÀ canonique. Pour une valeur
+ * susceptible d'arriver « sale » (catalogue saisi à la main, `"Medium"`, `" medium "`,
+ * `"none"`), utiliser `normalizeReasoningLevel` : c'est elle qui rattrape les
+ * alias et la casse. */
 export function isReasoningLevel(value: unknown): value is ReasoningLevel {
   return typeof value === "string" && (REASONING_LEVELS as readonly string[]).includes(value);
+}
+
+/**
+ * ORDRE EXPLICITE des niveaux, du plus FAIBLE au plus FORT — SOURCE UNIQUE de
+ * « la plus proche valeur EN DESSOUS » (dégradé ② et filet ③ du relais).
+ *
+ *   off < minimal < low < medium < high < xhigh < max
+ *
+ * Il est DÉCLARÉ ici (et non déduit de `REASONING_LEVELS`) pour être relu et
+ * discuté : `minimal` est l'échelon sous `low` (certains modèles OpenAI
+ * l'acceptent), `max` est au-dessus de `xhigh`. Toute comparaison de force entre
+ * deux niveaux passe par cet ordre.
+ */
+export const REASONING_LEVEL_ORDER: readonly ReasoningLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+/** Rang d'un niveau dans `REASONING_LEVEL_ORDER` (`-1` si inconnu). */
+export function reasoningLevelRank(level: ReasoningLevel): number {
+  return REASONING_LEVEL_ORDER.indexOf(level);
+}
+
+/**
+ * Niveau SUPPORTÉ le plus proche EN DESSOUS du niveau demandé.
+ *
+ *   - le niveau demandé est dans la liste ⇒ il est RETOURNÉ TEL QUEL : on teste
+ *     l'APPARTENANCE, jamais un ordre supposé, donc un `xhigh` (ou `max`) valide
+ *     n'est JAMAIS dégradé ;
+ *   - sinon ⇒ le plus FORT des niveaux supportés dont le rang est ≤ celui du
+ *     demandé (ex. `off` face à `[low, medium, high, xhigh]` ⇒ `low`) ;
+ *   - si le demandé est SOUS tous les niveaux supportés ⇒ le plus FAIBLE des
+ *     niveaux supportés.
+ *
+ * Une liste vide (ou sans niveau exploitable) renvoie le demandé : aucune
+ * valeur inventée.
+ */
+export function closestSupportedReasoningLevel(
+  requested: ReasoningLevel,
+  supported: readonly ReasoningLevel[],
+): ReasoningLevel {
+  const usable = supported.filter((level) => reasoningLevelRank(level) >= 0);
+  if (usable.length === 0) return requested;
+  if (usable.includes(requested)) return requested;
+  const target = reasoningLevelRank(requested);
+  let below: ReasoningLevel | null = null;
+  for (const level of usable) {
+    const rank = reasoningLevelRank(level);
+    if (rank > target) continue;
+    if (below === null || rank > reasoningLevelRank(below)) below = level;
+  }
+  if (below !== null) return below;
+  let lowest = usable[0];
+  for (const level of usable) {
+    if (reasoningLevelRank(level) < reasoningLevelRank(lowest)) lowest = level;
+  }
+  return lowest;
+}
+
+/** Le message d'erreur amont parle-t-il de `reasoning_effort` ? (regex tolérante) */
+export function mentionsReasoningEffort(text: string): boolean {
+  return typeof text === "string" && /reasoning[\s_\-]*effort/i.test(text);
+}
+
+/** Longueur examinée après « supported values » (les messages réels font < 120 car.). */
+const SUPPORTED_VALUES_SCAN_CHARS = 200;
+
+/**
+ * Extrait les niveaux cités par un message d'erreur 400 du type
+ *
+ *   « Unsupported value: 'reasoning_effort' does not support 'none' with this
+ *     model. Supported values are: 'low', 'medium', 'high', and 'xhigh'. »
+ *
+ * Regex TOLÉRANTE : on ne dépend ni des guillemets, ni de la ponctuation, ni de
+ * la langue exacte du fournisseur (`supported values`, `Supported values are:`,
+ * `supported values: low, high`…). Les mots qui ne sont pas des niveaux (`are`,
+ * `and`, `this`…) sont ignorés ; `none`/`off`/`disabled` valent `off`.
+ * ⚠️ Le marqueur exige une FRONTIÈRE DE MOT devant « supported » : sans elle,
+ * « Un**supported value** : 'reasoning_effort'… » (le DÉBUT du message) était
+ * pris pour la liste et on y lisait `none` ⇒ `off` comme valeur supportée.
+ * `null` si le message ne liste rien d'exploitable.
+ */
+export function parseSupportedReasoningValues(text: string): ReasoningLevel[] | null {
+  if (typeof text !== "string" || text === "") return null;
+  const marker = /(?<![A-Za-z])supported\s+values?/i.exec(text);
+  if (!marker) return null;
+  const after = marker.index + marker[0].length;
+  let tail = text.slice(after, after + SUPPORTED_VALUES_SCAN_CHARS);
+  // La liste s'arrête à la fin de la ligne ou du message JSON.
+  const stop = tail.search(/[\r\n}]/);
+  if (stop >= 0) tail = tail.slice(0, stop);
+  const levels: ReasoningLevel[] = [];
+  for (const match of tail.matchAll(/[A-Za-z_][A-Za-z0-9_]{1,15}/g)) {
+    const level = normalizeReasoningLevel(match[0]);
+    if (level && !levels.includes(level)) levels.push(level);
+  }
+  return levels.length > 0 ? levels : null;
 }
 
 /**

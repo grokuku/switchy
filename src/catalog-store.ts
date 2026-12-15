@@ -22,6 +22,11 @@ import path from "path";
 import { getCatalogFile } from "./config.js";
 import { ApiError } from "./utils/api-error.js";
 import { AsyncMutex } from "./utils/async-mutex.js";
+// ⚠️ Cycle d'imports ASSUMÉ (`catalog-store` ↔ `reasoning`) : `reasoning.ts` lit
+// `REASONING_LEVELS` UNIQUEMENT dans le corps de ses fonctions, et ce module ne
+// lit `normalizeReasoningLevel` que dans `validateStep` — aucun des deux ne
+// touche l'autre au chargement. Une seule définition du vocabulaire, donc.
+import { normalizeReasoningLevel } from "./llm/reasoning.js";
 
 // ── Vocabulaires fermés ──
 
@@ -484,7 +489,14 @@ function validateStep(
     errors.push(`${field}.providerId: unknown provider "${providerId}"`);
   }
   const model = requireString(obj.model, `${field}.model`, errors, 200);
-  const reasoning = requireEnum(obj.reasoning ?? "off", `${field}.reasoning`, errors, REASONING_LEVELS);
+  // ① NORMALISATION À L'ÉCRITURE : une valeur non canonique (« Medium »,
+  // « medium », « none », « disabled »…) est ramenée au niveau interne canonique
+  // AVANT la validation. Sans cela elle était stockée telle quelle et le relais,
+  // qui comparait strictement, l'ignorait EN SILENCE (le `reasoning_effort` du
+  // client passait alors tel quel). Hors vocabulaire ⇒ refus franc (inchangé).
+  const reasoningRaw: unknown = obj.reasoning ?? "off";
+  const reasoningNormalized = typeof reasoningRaw === "string" ? normalizeReasoningLevel(reasoningRaw) : null;
+  const reasoning = requireEnum(reasoningNormalized ?? reasoningRaw, `${field}.reasoning`, errors, REASONING_LEVELS);
   // `enabled` est OPTIONNEL et vaut `true` par défaut — à la création comme à la
   // mise à jour : le corps d'un `PUT` envoyé par un client antérieur (sans le
   // champ) ne peut donc jamais éteindre une étape par accident. Une valeur NON

@@ -3,14 +3,20 @@
  * injection dans le corps sortant (règle : Switchy IMPOSE), garde-fou du rôle
  * `developer` pour Ollama. AUCUN accès réseau (`fetch` mocké pour la partie API).
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { buildUpstreamBody } from "../src/llm/relay.js";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { existsSync, readFileSync } from "fs";
+import { join } from "path";
+import { buildUpstreamBody, resolveReasoningEffort } from "../src/llm/relay.js";
 import {
+  closestSupportedReasoningLevel,
   isOllamaProvider,
+  mentionsReasoningEffort,
   normalizeMessagesForProvider,
   normalizeReasoningLevel,
+  parseSupportedReasoningValues,
   reasoningWireValue,
 } from "../src/llm/reasoning.js";
+import { listProviderModels } from "../src/llm/model-catalog.js";
 import type { ProviderRecord, ReasoningLevel, ServiceStep } from "../src/catalog-store.js";
 import {
   admin,
@@ -216,5 +222,334 @@ describe("relais — injection effective du niveau de réflexion", () => {
     });
     expect(res.status).toBe(201);
     expect(res.body.service.principal.reasoning).toBe("max");
+  });
+});
+
+// ── Correctif ① : normalisation du niveau d'étape ──
+
+/** Lignes du journal d'appels (mode « summary » par défaut). */
+function logEntries(): Array<Record<string, unknown>> {
+  const file = join(env.dir, "calls.jsonl");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf-8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** Dernière ligne du journal (le verdict final de l'appel). */
+function lastLogEntry(): Record<string, unknown> {
+  const entries = logEntries();
+  return entries[entries.length - 1] ?? {};
+}
+
+describe("① normalisation du niveau d'étape (avant comparaison)", () => {
+  it("« Medium », « medium », « NONE » sont normalisés puis imposés", () => {
+    const mk = (reasoning: string) =>
+      buildUpstreamBody(
+        { messages: [] },
+        { providerId: "p", model: "m", reasoning: reasoning as ReasoningLevel },
+        provider(),
+      );
+    expect(mk("Medium").reasoning_effort).toBe("medium");
+    expect(mk(" medium ").reasoning_effort).toBe("medium");
+    expect(mk(" NONE ").reasoning_effort).toBe("none");
+    expect(mk("High").reasoning_effort).toBe("high");
+  });
+
+  it("valeur franchement inconnue ⇒ AVERTISSEMENT, et comportement explicite (aucun niveau imposé)", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const out = buildUpstreamBody(
+        { messages: [], reasoning_effort: "high" },
+        { providerId: "p", model: "m-inconnu-1", reasoning: "bidon-xyz" as ReasoningLevel },
+        provider(),
+      );
+      // Explicite : rien n'est imposé (le corps du client reste intact), MAIS
+      // l'anomalie n'est plus silencieuse.
+      expect(out.reasoning_effort).toBe("high");
+      expect(warn).toHaveBeenCalled();
+      expect(String(warn.mock.calls[0][0])).toContain("bidon-xyz");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("normalise À L'ÉCRITURE dans le catalogue (« Medium » → « medium »)", async () => {
+    await seedProvider(env.app, { id: "p1", label: "P1", type: "openai-compatible", baseUrl: "https://p1.example/v1" });
+    const res = await admin(env.app).post("/api/services").send({
+      name: "svc-norm",
+      description: "",
+      principal: { providerId: "p1", model: "m", reasoning: " Medium " },
+      fallbacks: [],
+      contextWindow: 8000,
+      maxOutputTokens: 1000,
+      vision: false,
+      enabled: true,
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.service.principal.reasoning).toBe("medium");
+  });
+
+  it("valeur hors vocabulaire à l'écriture ⇒ refus franc (inchangé)", async () => {
+    await seedProvider(env.app, { id: "p1", label: "P1", type: "openai-compatible", baseUrl: "https://p1.example/v1" });
+    const res = await admin(env.app).post("/api/services").send({
+      name: "svc-invalide",
+      description: "",
+      principal: { providerId: "p1", model: "m", reasoning: "bidon" },
+      fallbacks: [],
+      contextWindow: 8000,
+      maxOutputTokens: 1000,
+      vision: false,
+      enabled: true,
+    });
+    expect(res.status).toBe(400);
+  });
+});
+
+// ── Correctif ② : ne pas imposer une valeur refusée quand on la connaît ──
+
+describe("② dégradé au plus proche supporté (liste DÉTECTÉE seulement)", () => {
+  const detected: ReasoningLevel[] = ["low", "medium", "high", "xhigh"];
+
+  it("off face à [low, medium, high, xhigh] ⇒ low, marqué dégradé", () => {
+    const decision = resolveReasoningEffort(stepS("off"), provider(), detected);
+    expect(decision).toMatchObject({ level: "low", wire: "low", degraded: true });
+  });
+
+  it("xhigh VALIDE ⇒ conservé (appartenance testée, jamais un ordre supposé)", () => {
+    expect(resolveReasoningEffort(stepS("xhigh"), provider(), detected)).toMatchObject({
+      level: "xhigh",
+      wire: "xhigh",
+      degraded: false,
+    });
+  });
+
+  it("max face à [low, high, max] ⇒ conservé ; face à [low, high] ⇒ high (le plus fort en dessous)", () => {
+    expect(resolveReasoningEffort(stepS("max"), provider(), ["low", "high", "max"]).wire).toBe("max");
+    expect(resolveReasoningEffort(stepS("max"), provider(), ["low", "high"])).toMatchObject({
+      level: "high",
+      degraded: true,
+    });
+  });
+
+  it("liste INCONNUE (detected !== true) ⇒ comportement inchangé : off → « none »", () => {
+    expect(resolveReasoningEffort(stepS("off"), provider(), null)).toMatchObject({
+      level: "off",
+      wire: "none",
+      degraded: false,
+    });
+  });
+
+  it("OLLAMA EXCLU du dégradé : off reste « none » malgré une liste détectée", () => {
+    const ollama = provider({ type: "ollama-native" });
+    expect(resolveReasoningEffort(stepS("off"), ollama, detected)).toMatchObject({
+      level: "off",
+      wire: "none",
+      degraded: false,
+    });
+    // et sa table de repli habituelle reste intacte (non-régression)
+    expect(resolveReasoningEffort(stepS("medium"), ollama, detected).wire).toBe("high");
+  });
+
+  it("plus proche en dessous : ordre explicite, demandé sous tout ⇒ le plus faible supporté", () => {
+    expect(closestSupportedReasoningLevel("minimal", ["low", "high"])).toBe("low");
+    expect(closestSupportedReasoningLevel("high", ["low", "medium", "high", "xhigh", "max"])).toBe("high");
+    expect(closestSupportedReasoningLevel("off", [])).toBe("off");
+  });
+
+  it("relais : liste DÉTECTÉE (effort.supported_levels) ⇒ « low » envoyé et dégradé JOURNALISÉ", async () => {
+    await seedProvider(env.app, { id: "p1", label: "P1", type: "openai-compatible", baseUrl: "https://p1.example/v1" });
+    await seedService(env.app, {
+      name: "chat",
+      description: "",
+      principal: { providerId: "p1", model: "m", reasoning: "off" },
+      fallbacks: [],
+      contextWindow: 8000,
+      maxOutputTokens: 1000,
+      vision: false,
+      enabled: true,
+    });
+    mock = installMockFetch((url) =>
+      url.endsWith("/models")
+        ? jsonResponse({ data: [{ id: "m", effort: { supported_levels: ["low", "medium", "high", "xhigh"] } }] })
+        : jsonResponse({ choices: [] }),
+    );
+    // Seule la DÉCOUVERTE déclare les niveaux réels du modèle.
+    const models = await listProviderModels("p1", { refresh: true });
+    expect(models[0].reasoningLevels).toEqual(["low", "medium", "high", "xhigh"]);
+
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(200);
+    const body = JSON.parse(mock.calls[mock.calls.length - 1].init.body ?? "{}") as Record<string, unknown>;
+    expect(body.reasoning_effort).toBe("low");
+    expect(lastLogEntry()).toMatchObject({ result: "ok", reasoning: "low", reasoningDegraded: true });
+  });
+
+  it("relais : modèle NON détecté (aucun effort déclaré) ⇒ « none » inchangé, aucun dégradé", async () => {
+    await seedProvider(env.app, { id: "p1", label: "P1", type: "openai-compatible", baseUrl: "https://p1.example/v1" });
+    await seedService(env.app, {
+      name: "chat",
+      description: "",
+      principal: { providerId: "p1", model: "m", reasoning: "off" },
+      fallbacks: [],
+      contextWindow: 8000,
+      maxOutputTokens: 1000,
+      vision: false,
+      enabled: true,
+    });
+    mock = installMockFetch((url) =>
+      url.endsWith("/models") ? jsonResponse({ data: [{ id: "m" }] }) : jsonResponse({ choices: [] }),
+    );
+    await listProviderModels("p1", { refresh: true });
+
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(200);
+    const body = JSON.parse(mock.calls[mock.calls.length - 1].init.body ?? "{}") as Record<string, unknown>;
+    expect(body.reasoning_effort).toBe("none");
+    const entry = lastLogEntry();
+    expect(entry).toMatchObject({ result: "ok", reasoning: "none" });
+    expect(entry).not.toHaveProperty("reasoningDegraded");
+  });
+});
+
+// ── Correctif ③ : filet universel — rattraper un 400 qui liste les valeurs ──
+
+const REFUS_400 =
+  "Unsupported value: 'reasoning_effort' does not support 'none' with this model. " +
+  "Supported values are: 'low', 'medium', 'high', and 'xhigh'.";
+
+async function seedChatOff(): Promise<void> {
+  await seedProvider(env.app, { id: "p1", label: "P1", type: "openai-compatible", baseUrl: "https://p1.example/v1" });
+  await seedService(env.app, {
+    name: "chat",
+    description: "",
+    principal: { providerId: "p1", model: "m", reasoning: "off" },
+    fallbacks: [],
+    contextWindow: 8000,
+    maxOutputTokens: 1000,
+    vision: false,
+    enabled: true,
+  });
+}
+
+describe("③ filet 400 « supported values » — un seul réessai, même étape", () => {
+  it("lit un message d'erreur fournisseur (regex tolérante)", () => {
+    expect(parseSupportedReasoningValues(REFUS_400)).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(parseSupportedReasoningValues('{"error":"supported values: none, low, max"}')).toEqual([
+      "off",
+      "low",
+      "max",
+    ]);
+    expect(parseSupportedReasoningValues("bad request: missing field")).toBeNull();
+    expect(mentionsReasoningEffort(REFUS_400)).toBe(true);
+    expect(mentionsReasoningEffort("unsupported value: 'temperature'")).toBe(false);
+  });
+
+  it("400 « supported values » ⇒ UN réessai avec la valeur corrigée, résultat final ok", async () => {
+    await seedChatOff();
+    let calls = 0;
+    mock = installMockFetch(() => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse({ error: { message: REFUS_400 } }, { status: 400 })
+        : jsonResponse({ choices: [] });
+    });
+
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(200);
+    expect(mock.calls).toHaveLength(2);
+    expect(sentBody(0).reasoning_effort).toBe("none");
+    expect(sentBody(1).reasoning_effort).toBe("low");
+
+    const entries = logEntries();
+    // Trace du refus (même callId, même tentative) puis verdict final.
+    expect(entries[0]).toMatchObject({ attempt: 0, result: "error", status: 400, reasoning: "none" });
+    expect(lastLogEntry()).toMatchObject({
+      attempt: 0,
+      result: "ok",
+      reasoning: "low",
+      reasoningRetry: true,
+      reasoningDegraded: true,
+    });
+    expect(entries[0].callId).toBe(lastLogEntry().callId);
+  });
+
+  it("400 qui ne parle PAS de reasoning_effort ⇒ AUCUN réessai (on ne masque pas les autres erreurs)", async () => {
+    await seedChatOff();
+    mock = installMockFetch(() =>
+      jsonResponse(
+        { error: { message: "Unsupported value: 'temperature' does not support 7. Supported values are: 0, 1." } },
+        { status: 400 },
+      ),
+    );
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(400);
+    expect(mock.calls).toHaveLength(1);
+    expect(lastLogEntry()).toMatchObject({ result: "error", status: 400 });
+  });
+
+  it("400 qui parle de reasoning_effort SANS liste des valeurs ⇒ aucun réessai", async () => {
+    await seedChatOff();
+    mock = installMockFetch(() =>
+      jsonResponse({ error: { message: "reasoning_effort is not allowed for this model" } }, { status: 400 }),
+    );
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(400);
+    expect(mock.calls).toHaveLength(1);
+  });
+
+  it("réessai qui échoue ENCORE ⇒ pas de 3ᵉ tentative", async () => {
+    await seedChatOff();
+    mock = installMockFetch(() =>
+      jsonResponse({ error: { message: REFUS_400 } }, { status: 400 }),
+    );
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(400);
+    expect(mock.calls).toHaveLength(2); // 1 essai + 1 réessai, jamais 3
+    const entries = logEntries();
+    expect(entries).toHaveLength(2);
+    expect(entries[1]).toMatchObject({ result: "error", status: 400, reasoning: "low", reasoningRetry: true });
+  });
+
+  it("System One : passthrough strict inchangé (aucun reasoning_effort, aucun champ de journal)", async () => {
+    await seedProvider(env.app, {
+      id: "so",
+      label: "System One",
+      type: "openai-compatible",
+      baseUrl: "https://so.example/v1",
+    });
+    await seedService(env.app, {
+      name: "so-triage",
+      description: "",
+      principal: { providerId: "so", model: "m", reasoning: "off" },
+      fallbacks: [],
+      contextWindow: 8000,
+      maxOutputTokens: 1000,
+      vision: false,
+      enabled: true,
+    });
+    mock = installMockFetch(() =>
+      jsonResponse({
+        model: "m",
+        answers: { team: { type: "choice", choice: "billing", probabilities: { billing: 1 }, confidence: 1 } },
+      }),
+    );
+    const res = await api(env.app)
+      .post("/api/system/so-triage")
+      .send({
+        model: "so-triage",
+        state: { ticket: "I was charged twice. Please refund the extra payment." },
+        questions: {
+          team: {
+            type: "choice",
+            instructions: "Which team should handle this ticket?",
+            criteria: { billing: "Payments and refunds", technical: "Bugs", other: "None of the above" },
+          },
+        },
+      });
+    expect(res.status).toBe(200);
+    expect(sentBody()).not.toHaveProperty("reasoning_effort");
+    expect(lastLogEntry()).not.toHaveProperty("reasoning");
   });
 });

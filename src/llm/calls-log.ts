@@ -169,6 +169,26 @@ export interface CallLogEntry {
    * qu'il est le dernier à avoir répondu pour cette clé (cache chaud). Additif.
    */
   affinity?: boolean;
+  /**
+   * NIVEAU DE RÉFLEXION RÉELLEMENT ENVOYÉ (`reasoning_effort` tel qu'écrit dans
+   * le corps amont, ex. `"none"`, `"low"`). ABSENT = aucun niveau imposé
+   * (service sans niveau, ou API System One en passthrough strict). Additif —
+   * les entrées antérieures n'en ont pas.
+   */
+  reasoning?: string;
+  /**
+   * DÉGRADÉ : le niveau demandé par l'étape n'est pas supporté par le modèle
+   * (liste DÉTECTÉE, ou refus 400 rattrapé) — `reasoning` porte alors la
+   * valeur de repli réellement envoyée. Additif.
+   */
+  reasoningDegraded?: boolean;
+  /**
+   * RÉESSAI DE RÉFLEXION : cette tentative est celle du RÉESSAI effectué après
+   * un 400 refusant la valeur de `reasoning_effort` (filet universel, une seule
+   * fois, MÊME étape). Le 400 refusé a sa propre ligne, avec le même `callId`
+   * et le même `attempt`. Additif.
+   */
+  reasoningRetry?: boolean;
   // ── Mode « full » uniquement ──
   /** Le service appelé était-il prioritaire ? (priorité intrinsèque, sans en-tête) */
   prioritaire?: boolean;
@@ -198,6 +218,9 @@ const ESSENTIAL: (keyof CallLogEntry)[] = [
   "stream",
   "charge",
   "affinity",
+  "reasoning",
+  "reasoningDegraded",
+  "reasoningRetry",
 ];
 
 /** Longueur maximale d'un message d'erreur réseau journalisé. */

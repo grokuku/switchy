@@ -27,6 +27,7 @@ import { createHash } from "node:crypto";
 import { getProvider, type ProviderRecord, type ReasoningLevel } from "../catalog-store.js";
 import { ApiError } from "../utils/api-error.js";
 import { normalizeReasoningLevel, STANDARD_REASONING_LEVELS } from "./reasoning.js";
+import { rememberDetectedReasoningLevels, resetDetectedReasoningLevels } from "./detected-levels.js";
 import { nativeBaseUrl } from "../routes/native.js";
 
 export type ModelSource = "ollama-native" | "openai-compatible";
@@ -235,6 +236,7 @@ export function resetModelCatalogCache(): void {
   modelsCache.clear();
   detailsCache.clear();
   modelCounts.clear();
+  resetDetectedReasoningLevels();
 }
 
 // ── Liste des modèles ──
@@ -296,6 +298,14 @@ export async function listProviderModels(providerId: string, opts: { refresh?: b
 
   setCacheEntry(modelsCache, key, models);
   modelCounts.set(provider.id, models.length);
+  // Niveaux DÉCLARÉS par le fournisseur (`effort.supported_levels`) : mémorisés
+  // pour le relais (correctif ②). Seuls les modèles qui en déclarent entrent
+  // dans la mémoire — les autres restent « inconnus » (aucune contrainte).
+  for (const model of models) {
+    if (model.reasoningLevels && model.reasoningLevels.length > 0) {
+      rememberDetectedReasoningLevels(provider, model.id, model.reasoningLevels);
+    }
+  }
   return models;
 }
 
@@ -610,6 +620,10 @@ export async function describeProviderModel(
   }
 
   setCacheEntry(detailsCache, key, details);
+  // ⚠️ UNIQUEMENT quand la détection est RÉELLE (`detected: true`) : la liste
+  // « standard » (avec `off`) n'est PAS une information sur ce modèle — la
+  // mémoriser ferait dégrader des niveaux valides.
+  if (details.detected) rememberDetectedReasoningLevels(provider, model, details.reasoningLevels);
   return details;
 }
 

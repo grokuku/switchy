@@ -8,7 +8,7 @@
  * liste vide, capacités détectées vs non exposées, et identifiant avec `/`.
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { admin, api, makeTestEnv, installMockFetch, seedProvider, jsonResponse, type TestEnv } from "./helpers.js";
+import { admin, makeTestEnv, installMockFetch, seedProvider, jsonResponse, type TestEnv } from "./helpers.js";
 
 let env: TestEnv;
 let mock: ReturnType<typeof installMockFetch> | null = null;
@@ -123,7 +123,7 @@ describe("métadonnées des modèles (liste)", () => {
       }),
     );
 
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.status).toBe(200);
     expect(res.body.providerId).toBe("openai");
     expect(res.body.models).toHaveLength(1);
@@ -142,7 +142,7 @@ describe("métadonnées des modèles (liste)", () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "gpt-x" }, "gpt-y"] }));
 
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.status).toBe(200);
     // Aucune valeur inventée : ni contexte, ni capacité, ni niveau de réflexion.
     expect(res.body.models).toEqual([
@@ -156,7 +156,7 @@ describe("métadonnées des modèles (liste)", () => {
     mock = installMockFetch(() =>
       jsonResponse({ data: [{ id: "m", max_completion_tokens: 8192, context_length: 200_000 }] }),
     );
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.body.models[0].maxOutputTokens).toBe(8192);
     expect(res.body.models[0].contextWindow).toBe(200_000);
   });
@@ -166,7 +166,7 @@ describe("métadonnées des modèles (liste)", () => {
     mock = installMockFetch(() =>
       jsonResponse({ data: [{ id: "m", max_output_tokens: 4096, max_completion_tokens: 8192 }] }),
     );
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.body.models[0].maxOutputTokens).toBe(4096);
   });
 
@@ -175,14 +175,14 @@ describe("métadonnées des modèles (liste)", () => {
     mock = installMockFetch(() =>
       jsonResponse({ data: [{ id: "sans-outils", capabilities: { tools: false, vision: false, reasoning: false } }] }),
     );
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.body.models[0].capabilities).toEqual({ vision: false, tools: false, thinking: false });
   });
 
   it("capacité NON déclarée → champ ABSENT (jamais un `false` inventé)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { vision: true } }] }));
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     // `thinking` n'a jamais été annoncé : il n'est pas écrit du tout.
     expect(res.body.models[0].capabilities).toEqual({ vision: true });
   });
@@ -190,7 +190,7 @@ describe("métadonnées des modèles (liste)", () => {
   it("seule `{ tools: true }` déclarée → `vision` et `thinking` ABSENTS (pas `false`)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { tools: true } }] }));
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     const caps = res.body.models[0].capabilities;
     expect(caps).toEqual({ tools: true });
     expect(caps).not.toHaveProperty("vision");
@@ -200,21 +200,21 @@ describe("métadonnées des modèles (liste)", () => {
   it("`capabilities` en TABLEAU de chaînes (forme Ollama) est accepté", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: ["completion", "tools", "vision"] }] }));
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.body.models[0].capabilities).toEqual({ vision: true, tools: true, thinking: false });
   });
 
   it("entrée sans `id` → ignorée (jamais un modèle vide dans la liste)", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ display_name: "orphelin" }, { id: "ok" }, 42, null] }));
-    const res = await api(env.app).get("/api/providers/openai/models");
+    const res = await admin(env.app).get("/api/providers/openai/models");
     expect(res.body.models.map((m: { id: string }) => m.id)).toEqual(["ok"]);
   });
 
   it("Ollama natif : aucun appel supplémentaire par modèle (pas de métadonnée inventée)", async () => {
     await seedOllama();
     mock = installMockFetch(() => jsonResponse({ models: [{ name: "qwen3:8b", size: 1234 }] }));
-    const res = await api(env.app).get("/api/providers/ollama/models");
+    const res = await admin(env.app).get("/api/providers/ollama/models");
     expect(res.body.models[0]).toEqual({ id: "qwen3:8b", label: "qwen3:8b", size: 1234 });
     expect(mock.calls).toHaveLength(1);
   });
@@ -231,7 +231,7 @@ describe("métadonnées des modèles (liste)", () => {
       }),
     );
 
-    const res = await api(env.app).get("/api/providers/openai/models?refresh=1");
+    const res = await admin(env.app).get("/api/providers/openai/models?refresh=1");
     expect(res.status).toBe(200);
     expect(res.body.models).toHaveLength(3);
     expect(mock.calls).toHaveLength(1);
@@ -253,7 +253,7 @@ describe("métadonnées des modèles (liste)", () => {
         ],
       }),
     );
-    const res = await api(env.app).get("/api/providers/openai/models/gpt-6-1");
+    const res = await admin(env.app).get("/api/providers/openai/models/gpt-6-1");
     expect(res.status).toBe(200);
     expect(res.body.model.detected).toBe(true);
     expect(res.body.model.contextWindow).toBe(128_000);
@@ -264,7 +264,7 @@ describe("métadonnées des modèles (liste)", () => {
   it("détail : capacité non déclarée → `false` côté EXÉCUTION, `tools` indéterminé → `true`", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { vision: true } }] }));
-    const res = await api(env.app).get("/api/providers/openai/models/m");
+    const res = await admin(env.app).get("/api/providers/openai/models/m");
     expect(res.status).toBe(200);
     // Le détail ne distingue pas « déclaré » de « inconnu » : il applique les
     // défauts d'exécution (un modèle dont on ignore tout reste outillé).

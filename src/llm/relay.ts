@@ -31,12 +31,35 @@
  * 429 (quota ou débit), 5xx, échec réseau.
  */
 import type { IncomingHttpHeaders } from "node:http";
-import { getProvider, getService, type ProviderRecord, type ServiceRecord, type ServiceStep } from "../catalog-store.js";
+import {
+  getProvider,
+  getService,
+  type ProviderRecord,
+  type ReasoningLevel,
+  type ServiceRecord,
+  type ServiceStep,
+} from "../catalog-store.js";
 import { getConcurrency } from "../config.js";
 import { ApiError } from "../utils/api-error.js";
-import { classifyReason, logCall, newCallId, type CallLogTokens, type CallReason } from "./calls-log.js";
+import {
+  classifyReason,
+  logCall,
+  newCallId,
+  type CallLogEntry,
+  type CallLogTokens,
+  type CallReason,
+} from "./calls-log.js";
 import { preferredProvider, rememberProvider } from "./key-affinity.js";
-import { isReasoningLevel, normalizeMessagesForProvider, reasoningWireValue } from "./reasoning.js";
+import { detectedReasoningLevels } from "./detected-levels.js";
+import {
+  closestSupportedReasoningLevel,
+  isOllamaProvider,
+  mentionsReasoningEffort,
+  normalizeMessagesForProvider,
+  normalizeReasoningLevel,
+  parseSupportedReasoningValues,
+  reasoningWireValue,
+} from "./reasoning.js";
 import { llmSlots, QueueFullError, QueueTimeoutError } from "./slot-queue.js";
 
 // ── Entrées / sorties ──
@@ -508,15 +531,138 @@ export function buildUpstreamBody(
   step: ServiceStep,
   provider: ProviderRecord,
   api: RelayApi = "chat",
+  decision?: ReasoningDecision,
 ): Record<string, unknown> {
   if (api === "systemone") return { ...body, model: step.model };
   const out: Record<string, unknown> = { ...body, model: step.model };
-  if (isReasoningLevel(step.reasoning)) {
-    out.reasoning_effort = reasoningWireValue(step.reasoning, provider);
+  // Décision fournie par l'appelant (qui la journalise) ou recalculée ici pour
+  // les appelants directs (tests, appels unitaires) — même fonction, une seule
+  // définition de la règle.
+  const applied = decision ?? resolveReasoningEffort(step, provider);
+  if (applied.wire !== null) {
+    out.reasoning_effort = applied.wire;
   }
   const messages = normalizeMessagesForProvider(out.messages, provider);
   if (messages) out.messages = messages;
   return out;
+}
+
+/**
+ * Décision d'application du niveau de réflexion pour UNE tentative.
+ *
+ *   - `level`  : niveau interne retenu (APRÈS dégradé éventuel) ; `null` = aucun
+ *                niveau imposé (le corps du client reste intact) ;
+ *   - `wire`   : valeur écrite dans `reasoning_effort` (`"none"`, `"low"`…) ;
+ *                `null` quand aucun niveau n'est imposé ;
+ *   - `degraded` : vrai quand le niveau DEMANDÉ n'était pas supporté et a été
+ *                remplacé par le plus proche en dessous.
+ */
+export interface ReasoningDecision {
+  level: ReasoningLevel | null;
+  wire: string | null;
+  degraded: boolean;
+}
+
+/** Aucun niveau imposé (pass-through, API System One, niveau inconnu). */
+const NO_REASONING: ReasoningDecision = { level: null, wire: null, degraded: false };
+
+/** Valeurs déjà signalées (anti-inondation des journaux du serveur). */
+const warnedReasoning = new Set<string>();
+
+/**
+ * Avertit (UNE fois par triplet fournisseur/modèle/valeur) qu'un niveau
+ * d'étape n'est pas exploitable. Auparavant, une valeur non canonique
+ * (`"Medium"`, `" none "`, `"bidon"`) était ignorée EN SILENCE (comparaison
+ * stricte) et le `reasoning_effort` du client passait tel quel.
+ */
+function warnUnknownReasoning(provider: ProviderRecord, step: ServiceStep, raw: unknown): void {
+  const key = `${provider.id}|${step.model}|${String(raw)}`;
+  if (warnedReasoning.has(key)) return;
+  if (warnedReasoning.size >= 200) warnedReasoning.clear();
+  warnedReasoning.add(key);
+  console.warn(
+    `[relay] niveau de réflexion INCONNU (${JSON.stringify(String(raw))}) pour ${provider.id}/${step.model} : ` +
+      "aucun reasoning_effort imposé — le corps du client reste intact. Corrigez le niveau de cette étape dans le catalogue.",
+  );
+}
+
+/**
+ * Niveau de réflexion à IMPOSER pour une étape (correctifs ① et ②).
+ *
+ *   ① NORMALISATION : `step.reasoning` passe par `normalizeReasoningLevel`
+ *      (trim + minuscule + alias d'extinction) — plus de comparaison stricte.
+ *      Valeur franchement inconnue ⇒ AVERTISSEMENT, comportement explicite :
+ *      aucun niveau imposé (le corps du client reste intact).
+ *   ② DÉGRADÉ QUAND ON CONNAÎT LE MODÈLE : si une liste de niveaux supportés
+ *      a été DÉTECTÉE (`detectedReasoningLevels`, `detected === true`) et que le
+ *      niveau demandé n'y figure pas, on prend le plus proche EN DESSOUS
+ *      (ordre `REASONING_LEVEL_ORDER`) et on marque `degraded`.
+ *      ⚠️ Liste INCONNUE ⇒ aucune contrainte (la liste « standard » contient
+ *      `off` sans qu'on sache si le modèle l'accepte : s'y fier dégraderait des
+ *      niveaux valides).
+ *      ⚠️ OLLAMA EXCLU du dégradé : `none` y coupe réellement la réflexion et
+ *      sa table de repli (`OLLAMA_LEVEL_MAP`) fait déjà le travail.
+ */
+export function resolveReasoningEffort(
+  step: ServiceStep,
+  provider: ProviderRecord,
+  supportedLevels: readonly ReasoningLevel[] | null = null,
+): ReasoningDecision {
+  const raw: unknown = step.reasoning;
+  // Champ ABSENT (ou nul) = mode pass-through assumé : ce n'est pas une anomalie.
+  if (raw === undefined || raw === null) return NO_REASONING;
+  const requested = normalizeReasoningLevel(raw);
+  if (requested === null) {
+    warnUnknownReasoning(provider, step, raw);
+    return NO_REASONING;
+  }
+  let level = requested;
+  let degraded = false;
+  if (supportedLevels && supportedLevels.length > 0 && !isOllamaProvider(provider)) {
+    const nearest = closestSupportedReasoningLevel(requested, supportedLevels);
+    if (nearest !== requested) {
+      level = nearest;
+      degraded = true;
+    }
+  }
+  return { level, wire: reasoningWireValue(level, provider), degraded };
+}
+
+/** Longueur du corps d'erreur amont examinée pour reconnaître un refus de niveau. */
+const REASONING_HINT_BYTES = 4096;
+
+/**
+ * Filet universel ③ : un 400 amont qui REFUSE la valeur de `reasoning_effort`
+ * en listant les valeurs supportées ⇒ plan du réessai (UNE seule fois, MÊME
+ * étape).
+ *
+ * Renvoie `null` dès que : aucun niveau n'avait été imposé (pass-through),
+ * le message ne parle pas de `reasoning_effort` (on ne masque pas les autres
+ * 400), aucune liste n'est exploitable, ou la valeur calculée est identique à
+ * celle déjà refusée (un réessai à l'identique ne peut que reproduire le 400).
+ */
+function planReasoningRetry(
+  errorText: string,
+  applied: ReasoningDecision,
+  provider: ProviderRecord,
+): ReasoningDecision | null {
+  if (applied.level === null) return null;
+  if (!mentionsReasoningEffort(errorText)) return null;
+  const supported = parseSupportedReasoningValues(errorText);
+  if (!supported || supported.length === 0) return null;
+  const level = closestSupportedReasoningLevel(applied.level, supported);
+  const wire = reasoningWireValue(level, provider);
+  if (wire === applied.wire) return null;
+  return { level, wire, degraded: true };
+}
+
+/** Champs de journal décrivant le niveau de réflexion d'une tentative. */
+function reasoningLogFields(decision: ReasoningDecision, retried: boolean): Partial<CallLogEntry> {
+  return {
+    ...(decision.wire !== null ? { reasoning: decision.wire } : {}),
+    ...(decision.degraded ? { reasoningDegraded: true } : {}),
+    ...(retried ? { reasoningRetry: true } : {}),
+  };
 }
 
 async function attemptStep(params: StepParams): Promise<StepOutcome> {
@@ -552,6 +698,14 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
     ...(params.affinity ? { affinity: true } : {}),
   };
 
+  // Niveau de réflexion de CETTE tentative (① normalisation, ② dégradé si le
+  // modèle est CONNU). Calculé AVANT le `try` pour que le `catch` (échec réseau,
+  // annulation) journalise lui aussi la valeur réellement tentée.
+  // System One : passthrough strict ⇒ aucun niveau imposé, rien à journaliser.
+  let reasoning: ReasoningDecision =
+    api === "systemone" ? NO_REASONING : resolveReasoningEffort(step, provider, detectedReasoningLevels(provider, step.model));
+  let reasoningRetried = false;
+
   try {
     const request = {
       service: service.name,
@@ -582,16 +736,55 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
       slotKey = await llmSlots.acquire(request);
     }
     attemptSignal.throwIfAborted();
-    const upstream = await fetch(upstreamUrl(provider, api), {
-      method: "POST",
-      headers: buildUpstreamHeaders(provider, headers),
-      body: JSON.stringify(buildUpstreamBody(body, step, provider, api)),
-      signal: attemptSignal,
-    });
+    const postUpstream = (payload: Record<string, unknown>): Promise<Response> =>
+      fetch(upstreamUrl(provider, api), {
+        method: "POST",
+        headers: buildUpstreamHeaders(provider, headers),
+        body: JSON.stringify(payload),
+        signal: attemptSignal,
+      });
+    let upstream = await postUpstream(buildUpstreamBody(body, step, provider, api, reasoning));
+    // Corps d'un 400 déjà lu pour le filet ③ : réutilisé tel quel s'il n'y a PAS
+    // de réessai (un flux HTTP ne se lit qu'une fois).
+    let prefetchedErrorBody: Buffer | null = null;
+
+    // ── FILET UNIVERSEL ③ ──
+    // Un 400 qui REFUSE la valeur de `reasoning_effort` en listant les valeurs
+    // supportées est rattrapé UNE SEULE FOIS, sur la MÊME étape : même place de
+    // slot (aucune libération), même `attempt`, AUCUN repli — `shouldFallback(400)`
+    // reste faux par conception (`NON_FALLBACK_STATUSES`), ce n'est pas une
+    // bascule vers une autre étape.
+    if (upstream.status === 400) {
+      const errorBuffer = Buffer.from(await upstream.arrayBuffer());
+      const retry = planReasoningRetry(
+        errorBuffer.subarray(0, REASONING_HINT_BYTES).toString("utf-8"),
+        reasoning,
+        provider,
+      );
+      if (retry) {
+        // Trace du refus : la valeur REFUSÉE reste lisible dans le journal
+        // (même `callId`, même `attempt` que la ligne du réessai).
+        logCall({
+          ...common,
+          result: "error",
+          status: 400,
+          reason: "upstream_error",
+          error: "upstream_rejected_request",
+          durationMs: Date.now() - startedAt,
+          stream,
+          ...reasoningLogFields(reasoning, false),
+        });
+        reasoning = retry;
+        reasoningRetried = true;
+        upstream = await postUpstream(buildUpstreamBody(body, step, provider, api, retry));
+      } else {
+        prefetchedErrorBody = errorBuffer;
+      }
+    }
     const responseHeaders = filterResponseHeaders(upstream.headers);
 
     if (!upstream.ok) {
-      const errorBody = Buffer.from(await upstream.arrayBuffer());
+      const errorBody = prefetchedErrorBody ?? Buffer.from(await upstream.arrayBuffer());
       const fallbackable = shouldFallback(upstream.status);
       const reason = classifyReason(
         upstream.status,
@@ -605,6 +798,7 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
         error: fallbackable ? "upstream_error" : reason === "auth_error" ? "upstream_auth_error" : "upstream_rejected_request",
         durationMs: Date.now() - startedAt,
         stream,
+        ...reasoningLogFields(reasoning, reasoningRetried),
       });
       release();
       return {
@@ -629,6 +823,7 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
           durationMs: Date.now() - startedAt,
           tokens: report.usage,
           stream: true,
+          ...reasoningLogFields(reasoning, reasoningRetried),
         });
         release();
       }, attemptSignal);
@@ -644,6 +839,7 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
       durationMs: Date.now() - startedAt,
       tokens: usage,
       stream: false,
+      ...reasoningLogFields(reasoning, reasoningRetried),
     });
     release();
     return { ok: true, output: { status: upstream.status, headers: responseHeaders, payload: buffer, streaming: false } };
@@ -677,6 +873,7 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
         : { error: err instanceof Error ? err.message : String(err), reason: "network_error" as const }),
       durationMs: Date.now() - startedAt,
       stream,
+      ...reasoningLogFields(reasoning, reasoningRetried),
     });
     release();
     if (aborted) {
