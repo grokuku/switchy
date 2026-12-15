@@ -17,7 +17,8 @@ import {
   reasoningWireValue,
 } from "../src/llm/reasoning.js";
 import { listProviderModels } from "../src/llm/model-catalog.js";
-import type { ProviderRecord, ReasoningLevel, ServiceStep } from "../src/catalog-store.js";
+import { detectedReasoningLevels, resetDetectedReasoningLevels } from "../src/llm/detected-levels.js";
+import { getProvider, type ProviderRecord, type ReasoningLevel, type ServiceStep } from "../src/catalog-store.js";
 import {
   admin,
   api,
@@ -551,5 +552,210 @@ describe("③ filet 400 « supported values » — un seul réessai, même étap
     expect(res.status).toBe(200);
     expect(sentBody()).not.toHaveProperty("reasoning_effort");
     expect(lastLogEntry()).not.toHaveProperty("reasoning");
+  });
+});
+
+// ── Correctif B : la liste apprise d'un 400 est MÉMORISÉE pour l'interface ──
+
+const LEARN_PROVIDER = "learn";
+const LEARN_MODEL = "m-appris";
+const APPRIS: ReasoningLevel[] = ["low", "medium", "high", "xhigh"];
+
+/** Fournisseur + service dédiés (la mémoire `detected-levels` est un singleton de module). */
+async function seedLearnChat(providerOver: Record<string, unknown> = {}, model = LEARN_MODEL): Promise<void> {
+  await seedProvider(env.app, {
+    id: LEARN_PROVIDER,
+    label: "Learn",
+    type: "openai-compatible",
+    baseUrl: "https://learn.example/v1",
+    ...providerOver,
+  });
+  await seedService(env.app, {
+    name: "chat",
+    description: "",
+    principal: { providerId: LEARN_PROVIDER, model, reasoning: "off" },
+    fallbacks: [],
+    contextWindow: 8000,
+    maxOutputTokens: 1000,
+    vision: false,
+    enabled: true,
+  });
+}
+
+/** Le 400 de référence, puis 200 (réessai accepté). */
+function mock400ThenOk(message = REFUS_400): ReturnType<typeof installMockFetch> {
+  let calls = 0;
+  return installMockFetch(() => {
+    calls += 1;
+    return calls === 1 ? jsonResponse({ error: { message } }, { status: 400 }) : jsonResponse({ choices: [] });
+  });
+}
+
+/** Route de l'interface : détail d'un modèle (celle qui alimente le sélecteur). */
+async function detailDuModele(model = LEARN_MODEL, refresh = false): Promise<Record<string, unknown>> {
+  const res = await admin(env.app).get(
+    `/api/providers/${LEARN_PROVIDER}/models/${encodeURIComponent(model)}${refresh ? "?refresh=1" : ""}`,
+  );
+  expect(res.status).toBe(200);
+  return (res.body as { model: Record<string, unknown> }).model;
+}
+
+describe("④ correctif B — la liste apprise d'un 400 est mémorisée et vue par l'interface", () => {
+  beforeEach(() => resetDetectedReasoningLevels());
+  afterEach(() => {
+    mock?.restore();
+    mock = null;
+    resetDetectedReasoningLevels();
+  });
+
+  it("400 « Supported values are: 'low','medium','high','xhigh' » ⇒ la liste est mémorisée", async () => {
+    await seedLearnChat();
+    const before = getProvider(LEARN_PROVIDER)!;
+    expect(detectedReasoningLevels(before, LEARN_MODEL)).toBeNull();
+
+    mock = mock400ThenOk();
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(200);
+
+    const provider = getProvider(LEARN_PROVIDER)!;
+    expect(detectedReasoningLevels(provider, LEARN_MODEL)).toEqual(APPRIS);
+  });
+
+  it("mémorisée MÊME SI le réessai échoue ensuite (400 → 400)", async () => {
+    await seedLearnChat();
+    mock = installMockFetch(() => jsonResponse({ error: { message: REFUS_400 } }, { status: 400 }));
+
+    const res = await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(res.status).toBe(400);
+    expect(mock.calls).toHaveLength(2); // 1 essai + 1 réessai (inchangé)
+
+    expect(detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL)).toEqual(APPRIS);
+  });
+
+  it("l'interface voit la liste apprise : détail du modèle = vrais niveaux, `detected` vrai, plus de note", async () => {
+    await seedLearnChat();
+    // 1) le fournisseur n'expose RIEN dans `/models` : le détail est d'abord
+    //    `detected: false` + liste standard (et il reste EN CACHE 30 s).
+    mock = installMockFetch((url) =>
+      url.endsWith("/models") ? jsonResponse({ data: [{ id: LEARN_MODEL }] }) : jsonResponse({ choices: [] }),
+    );
+    const avant = await detailDuModele();
+    expect(avant.detected).toBe(false);
+    expect(avant.reasoningLevels).toEqual(["off", "low", "medium", "high"]);
+    expect(typeof avant.note).toBe("string");
+
+    // 2) un 400 liste les valeurs supportées ⇒ liste apprise.
+    mock.restore();
+    mock = mock400ThenOk();
+    await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    mock.restore();
+
+    // 3) l'interface redemande le détail SANS `refresh` (entrée encore en cache
+    //    30 s avec `detected: false`) : la liste apprise doit PRIMER.
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: LEARN_MODEL }] }));
+    const apres = await detailDuModele();
+    expect(apres.reasoningLevels).toEqual(APPRIS);
+    expect(apres.detected).toBe(true);
+    expect(apres.note).toBeUndefined();
+    expect(JSON.stringify(apres)).not.toContain('"off"');
+  });
+
+  it("aucune liste apprise ⇒ comportement inchangé (liste standard, `detected: false`, note)", async () => {
+    await seedLearnChat();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: LEARN_MODEL }] }));
+
+    const details = await detailDuModele();
+    expect(details.reasoningLevels).toEqual(["off", "low", "medium", "high"]);
+    expect(details.detected).toBe(false);
+    expect(detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL)).toBeNull();
+  });
+
+  it("valeurs INCONNUES filtrées : `foo`/`turbo` n'entrent pas dans la liste proposée", async () => {
+    await seedLearnChat();
+    mock = mock400ThenOk(
+      "Unsupported value: 'reasoning_effort' does not support 'none' with this model. " +
+        "Supported values are: 'low', 'foo', 'turbo', 'high'.",
+    );
+    await api(env.app).post("/api/llm/chat").send({ messages: [] });
+
+    const appris = detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL);
+    expect(appris).toEqual(["low", "high"]);
+    expect(appris).not.toContain("foo");
+    expect(appris).not.toContain("turbo");
+
+    mock.restore();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: LEARN_MODEL }] }));
+    const details = await detailDuModele(LEARN_MODEL, true);
+    expect(details.reasoningLevels).toEqual(["low", "high"]);
+    expect(details).not.toHaveProperty("note");
+  });
+
+  it("400 ne citant QUE des valeurs inconnues ⇒ rien n'est mémorisé (liste standard conservée)", async () => {
+    await seedLearnChat();
+    mock = mock400ThenOk(
+      "Unsupported value: 'reasoning_effort' does not support 'none' with this model. " +
+        "Supported values are: 'foo', 'turbo'.",
+    );
+    await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL)).toBeNull();
+
+    mock.restore();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: LEARN_MODEL }] }));
+    const details = await detailDuModele(LEARN_MODEL, true);
+    expect(details.reasoningLevels).toEqual(["off", "low", "medium", "high"]);
+    expect(details.detected).toBe(false);
+  });
+
+  it("la mémoire EXPIRE (TTL 10 min) ⇒ retour à la liste standard", async () => {
+    await seedLearnChat();
+    mock = mock400ThenOk();
+    await api(env.app).post("/api/llm/chat").send({ messages: [] });
+    expect(detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL)).toEqual(APPRIS);
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // 10 min + 1 s : au-delà du TTL de la mémoire apprise.
+      vi.setSystemTime(new Date(Date.now() + 10 * 60_000 + 1_000));
+      expect(detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL)).toBeNull();
+
+      mock.restore();
+      mock = installMockFetch(() => jsonResponse({ data: [{ id: LEARN_MODEL }] }));
+      const details = await detailDuModele(LEARN_MODEL, true);
+      expect(details.reasoningLevels).toEqual(["off", "low", "medium", "high"]);
+      expect(details.detected).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Ollama NON affecté : aucun niveau appris d'un 400, détection native inchangée", async () => {
+    // Hôte Ollama (`:11434`) : même critère que `isOllamaProvider`.
+    await seedLearnChat({ baseUrl: "http://10.0.0.9:11434/v1" });
+    mock = mock400ThenOk();
+    await api(env.app).post("/api/llm/chat").send({ messages: [] });
+
+    const provider = getProvider(LEARN_PROVIDER)!;
+    expect(isOllamaProvider(provider)).toBe(true);
+    expect(detectedReasoningLevels(provider, LEARN_MODEL)).toBeNull();
+
+    // Fournisseur Ollama NATIF : sa détection (`/api/show` + `thinking`) reste
+    // SEULE source du détail — la mémoire apprise ne la surcharge pas.
+    mock.restore();
+    mock = installMockFetch(() =>
+      jsonResponse({ capabilities: ["completion", "thinking"], thinking: { values: [false, "low", "high"] } }),
+    );
+    await seedProvider(env.app, {
+      id: "oll",
+      label: "Ollama",
+      type: "ollama-native",
+      baseUrl: "http://10.0.0.9:11434",
+      nativeUrl: "http://10.0.0.9:11434",
+    });
+    const res = await admin(env.app).get(`/api/providers/oll/models/${LEARN_MODEL}`);
+    expect(res.status).toBe(200);
+    const details = (res.body as { model: Record<string, unknown> }).model;
+    expect(details.detected).toBe(true);
+    expect(details.reasoningLevels).toEqual(["off", "low", "high"]);
+    expect(detectedReasoningLevels(getProvider("oll")!, LEARN_MODEL)).toEqual(["off", "low", "high"]);
   });
 });

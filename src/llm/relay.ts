@@ -50,7 +50,7 @@ import {
   type CallReason,
 } from "./calls-log.js";
 import { preferredProvider, rememberProvider } from "./key-affinity.js";
-import { detectedReasoningLevels } from "./detected-levels.js";
+import { detectedReasoningLevels, rememberDetectedReasoningLevels } from "./detected-levels.js";
 import {
   closestSupportedReasoningLevel,
   isOllamaProvider,
@@ -656,6 +656,32 @@ function planReasoningRetry(
   return { level, wire, degraded: true };
 }
 
+/**
+ * APPRENTISSAGE ④ : un 400 qui LISTE les valeurs de raisonnement supportées est
+ * une information VALABLE sur ce modèle — indépendamment du résultat du réessai
+ * (il peut échouer, ou n'être d'aucune utilité) et même si aucun niveau n'était
+ * imposé (`pass-through`).
+ *
+ * On la mémorise dans `detected-levels.ts` (même mémoire que la détection par
+ * `/models`, TTL 10 min) pour que l'INTERFACE cesse de proposer la liste
+ * standard (`off, low, medium, high`) et affiche les vrais niveaux
+ * (`describeProviderModel` la relit).
+ *
+ * ⚠️ FILTRAGE : `parseSupportedReasoningValues` ne retient que les niveaux
+ * reconnus par `normalizeReasoningLevel` — une valeur exotique citée par le
+ * fournisseur (`foo`, `turbo`, `very-high`) n'entre JAMAIS dans la liste ; liste
+ * vide ⇒ rien n'est écrit (aucune régression du comportement « inconnu »).
+ * ⚠️ OLLAMA EXCLU : sa détection native (`/api/show`) et sa table de repli
+ * (`OLLAMA_LEVEL_MAP`) font déjà le travail — on ne les double pas.
+ */
+function learnReasoningLevelsFromError(errorText: string, provider: ProviderRecord, model: string): void {
+  if (isOllamaProvider(provider)) return;
+  if (!mentionsReasoningEffort(errorText)) return;
+  const supported = parseSupportedReasoningValues(errorText);
+  if (!supported || supported.length === 0) return;
+  rememberDetectedReasoningLevels(provider, model, supported);
+}
+
 /** Champs de journal décrivant le niveau de réflexion d'une tentative. */
 function reasoningLogFields(decision: ReasoningDecision, retried: boolean): Partial<CallLogEntry> {
   return {
@@ -756,11 +782,11 @@ async function attemptStep(params: StepParams): Promise<StepOutcome> {
     // bascule vers une autre étape.
     if (upstream.status === 400) {
       const errorBuffer = Buffer.from(await upstream.arrayBuffer());
-      const retry = planReasoningRetry(
-        errorBuffer.subarray(0, REASONING_HINT_BYTES).toString("utf-8"),
-        reasoning,
-        provider,
-      );
+      const errorText = errorBuffer.subarray(0, REASONING_HINT_BYTES).toString("utf-8");
+      // ④ APPRENTISSAGE — AVANT le réessai : la liste des valeurs supportées
+      // reste vraie même si le réessai échoue.
+      learnReasoningLevelsFromError(errorText, provider, step.model);
+      const retry = planReasoningRetry(errorText, reasoning, provider);
       if (retry) {
         // Trace du refus : la valeur REFUSÉE reste lisible dans le journal
         // (même `callId`, même `attempt` que la ligne du réessai).

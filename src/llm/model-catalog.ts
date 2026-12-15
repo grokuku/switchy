@@ -26,8 +26,12 @@
 import { createHash } from "node:crypto";
 import { getProvider, type ProviderRecord, type ReasoningLevel } from "../catalog-store.js";
 import { ApiError } from "../utils/api-error.js";
-import { normalizeReasoningLevel, STANDARD_REASONING_LEVELS } from "./reasoning.js";
-import { rememberDetectedReasoningLevels, resetDetectedReasoningLevels } from "./detected-levels.js";
+import { isOllamaProvider, normalizeReasoningLevel, STANDARD_REASONING_LEVELS } from "./reasoning.js";
+import {
+  detectedReasoningLevels,
+  rememberDetectedReasoningLevels,
+  resetDetectedReasoningLevels,
+} from "./detected-levels.js";
 import { nativeBaseUrl } from "../routes/native.js";
 
 export type ModelSource = "ollama-native" | "openai-compatible";
@@ -512,6 +516,36 @@ export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | nul
 }
 
 /**
+ * Superpose la liste de niveaux APPRISE en mémoire (`detected-levels.ts`) sur un
+ * détail de modèle.
+ *
+ * Quand une liste a été apprise — `effort.supported_levels` d'un `/models`, ou
+ * les valeurs citées par un 400 (`relay.ts`, correctif B) — elle PRIME sur la
+ * liste standard (`off, low, medium, high`, qui propose un `off` que le modèle
+ * refuse parfois) et `detected` devient VRAI : la note « capacités non exposées
+ * par ce fournisseur » disparaît, puisqu'on sait désormais quelque chose.
+ *
+ * ⚠️ Rien d'appris ⇒ le détail est rendu TEL QUEL (comportement inchangé :
+ * liste standard + `detected: false` + note).
+ * ⚠️ TTL : la mémoire expire au bout de 10 min (`detected-levels.ts`), on ne la
+ * prolonge pas ici — une valeur apprise n'est pas une vérité éternelle.
+ * ⚠️ OLLAMA EXCLU : sa détection native (`/api/show` + `thinking`) est plus
+ * riche et fait foi ; on ne la surcharge pas.
+ */
+function applyLearnedReasoningLevels(
+  details: ProviderModelDetails,
+  provider: ProviderRecord,
+  model: string,
+): ProviderModelDetails {
+  if (details.source !== "openai-compatible") return details;
+  if (isOllamaProvider(provider)) return details;
+  const learned = detectedReasoningLevels(provider, model);
+  if (!learned || learned.length === 0) return details;
+  const { note: _note, ...rest } = details;
+  return { ...rest, detected: true, reasoningLevels: [...learned] };
+}
+
+/**
  * Interroge le fournisseur pour les capacités d'un modèle. Ollama natif expose
  * `capabilities` et `model_info` (taille de contexte) ; l'OpenAI-compatible ne
  * les expose pas → `detected: false` + note explicite (saisie manuelle).
@@ -528,7 +562,12 @@ export async function describeProviderModel(
   const source = modelSourceFor(provider);
   const key = cacheKey(provider, model);
   const cached = detailsCache.get(key);
-  if (!opts.refresh && cached && cached.expiresAt > Date.now()) return cached.value;
+  if (!opts.refresh && cached && cached.expiresAt > Date.now()) {
+    // ⚠️ La liste apprise est superposée AUSSI au cache : sans cela, un détail
+    // mis en cache 30 s avec `detected: false` masquerait la liste qu'un 400
+    // vient d'apprendre et l'interface continuerait d'afficher la liste standard.
+    return applyLearnedReasoningLevels(cached.value, provider, model);
+  }
 
   let details: ProviderModelDetails;
   if (source === "ollama-native") {
@@ -624,7 +663,7 @@ export async function describeProviderModel(
   // « standard » (avec `off`) n'est PAS une information sur ce modèle — la
   // mémoriser ferait dégrader des niveaux valides.
   if (details.detected) rememberDetectedReasoningLevels(provider, model, details.reasoningLevels);
-  return details;
+  return applyLearnedReasoningLevels(details, provider, model);
 }
 
 /**
