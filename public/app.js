@@ -558,10 +558,14 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     authenticated: false,
     passwordIsDefault: false,
     csrfToken: null,
+    /** Fournisseur fraîchement dupliqué : sa carte est mise en évidence au
+     * prochain rendu (puis la marque est levée). */
+    duplicatedProviderId: null,
   };
 
   const PROVIDER_TYPES = [
     { value: "openai-compatible", label: "OpenAI-compatible (/v1)" },
+    { value: "openai-responses", label: "OpenAI Responses (POST /v1/responses)" },
     { value: "ollama-native", label: "Ollama (API native)" },
     { value: "anthropic", label: "Anthropic" },
     { value: "google", label: "Google" },
@@ -887,7 +891,11 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
   }
 
   function renderProviderCard(p) {
-    const card = h("article", { class: "card item-card" });
+    const duplicate = p.id === state.duplicatedProviderId;
+    const card = h("article", {
+      class: "card item-card" + (duplicate ? " is-duplicated" : ""),
+      attrs: { "data-provider-id": p.id },
+    });
 
     const head = h("header", { class: "item-head" });
     const idBox = h("div", { class: "item-id" });
@@ -904,6 +912,14 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         iconOnly: true,
         attrs: { "data-focus-key": `provider:${p.id}:edit` },
         on: { click: () => openProviderForm(p) },
+      }),
+    );
+    actions.append(
+      iconButton("copy", "Dupliquer", {
+        class: "btn btn--icon",
+        iconOnly: true,
+        attrs: { "data-focus-key": `provider:${p.id}:duplicate` },
+        on: { click: () => duplicateProvider(p) },
       }),
     );
     actions.append(
@@ -971,35 +987,55 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     }
   }
 
-  function openProviderForm(provider) {
-    const editing = !!provider;
+  /** Identifiant suggéré pour une copie (`<source>-copie`, tronqué à 64 car.). */
+  function suggestedCopyId(sourceId) {
+    const suffix = "-copie";
+    const base = String(sourceId || "")
+      .slice(0, 64 - suffix.length)
+      .replace(/[._-]+$/, "");
+    return `${base || "provider"}${suffix}`;
+  }
+
+  /**
+   * Formulaire d'un fournisseur — trois usages :
+   *   - `openProviderForm()` : création ;
+   *   - `openProviderForm(provider)` : édition (id figé, type inchangé côté PUT) ;
+   *   - `openProviderForm(source, { duplicate: true })` : DUPLICATION — pré-rempli
+   *     avec les valeurs de la source (id suggéré, libellé suffixé « (copie) »),
+   *     le TYPE est librement choisi (ex. « openai-responses ») et la CLÉ n'est
+   *     pas demandée : elle est recopiée CÔTÉ SERVEUR, jamais affichée.
+   */
+  function openProviderForm(provider, opts) {
+    const duplicate = !!(opts && opts.duplicate);
+    const editing = !!provider && !duplicate;
+    const source = editing || duplicate ? provider : null;
     const form = h("form", { class: "form-grid", attrs: { id: nextId("provider-form") } });
 
-    const idInput = inputText(editing ? provider.id : "");
+    const idInput = inputText(source ? (duplicate ? suggestedCopyId(source.id) : source.id) : "");
     idInput.setAttribute("placeholder", "ex. ollama-cloud");
     if (editing) idInput.disabled = true;
     idInput.required = true;
     form.append(field("identifiant (id)", idInput, "Lettres, chiffres, . _ - (unique)"));
 
-    const labelInput = inputText(editing ? provider.label : "");
+    const labelInput = inputText(source ? (duplicate ? `${source.label} (copie)` : source.label) : "");
     labelInput.required = true;
     form.append(field("libellé", labelInput));
 
-    const typeSelect = buildSelect(PROVIDER_TYPES, editing ? provider.type : "openai-compatible");
+    const typeSelect = buildSelect(PROVIDER_TYPES, source ? source.type : "openai-compatible");
     form.append(field("type", typeSelect));
 
-    const baseInput = inputText(editing ? provider.baseUrl : "");
+    const baseInput = inputText(source ? source.baseUrl : "");
     baseInput.setAttribute("placeholder", "https://ollama.com/v1");
     baseInput.required = true;
     form.append(field("URL /v1 (OpenAI-compatible)", baseInput));
 
-    const nativeInput = inputText(editing ? provider.nativeUrl || "" : "");
+    const nativeInput = inputText(source ? source.nativeUrl || "" : "");
     nativeInput.setAttribute("placeholder", "https://ollama.com/api");
     form.append(field("URL native (optionnelle)", nativeInput, "Découverte des modèles (ex. Ollama /api/tags)"));
 
     // API System One : chemin DÉDIÉ (facultatif). Vide = dérivé de l'URL /v1
     // ci-dessus (`…/v1` → `…/v1/systemone`), ce qui couvre ollama.com.
-    const systemOneInput = inputText(editing ? provider.systemOneUrl || "" : "");
+    const systemOneInput = inputText(source ? source.systemOneUrl || "" : "");
     systemOneInput.setAttribute("placeholder", "dérivée (…/v1/systemone)");
     form.append(
       field(
@@ -1011,7 +1047,9 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
 
     // Limite de concurrence DU COMPTE (la limite appartient au fournisseur).
     const concurrencyInput = inputNumber(
-      editing && provider.maxConcurrency !== undefined && provider.maxConcurrency !== null ? provider.maxConcurrency : "",
+      source && source.maxConcurrency !== undefined && source.maxConcurrency !== null
+        ? source.maxConcurrency
+        : "",
       1,
       1000,
     );
@@ -1024,29 +1062,45 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
       ),
     );
 
-    // Clé : jamais réaffichée. Champ vide = inchangé.
+    // Clé : jamais réaffichée. Champ vide = inchangé. En DUPLICATION, on ne la
+    // demande pas : la copie reçoit celle de la source, côté serveur.
     const keyWrap = h("div", { class: "field" });
     const keyLabel = h("label", { text: "clé d'API du fournisseur" });
     const keyInput = h("input", { attrs: { type: "password", autocomplete: "new-password" } });
     keyInput.id = nextId("f");
     keyLabel.setAttribute("for", keyInput.id);
     const keyState = h("div", { class: "field-inline" });
-    if (editing && provider.apiKey && provider.apiKey.configured) {
-      keyState.append(badge("configurée", "ok"), h("span", { class: "muted", text: provider.apiKey.preview }));
+    let clearKey = null;
+    if (duplicate) {
+      // Aucun secret n'est affiché : on annonce seulement qu'il est recopié.
+      keyState.append(
+        source && source.apiKey && source.apiKey.configured
+          ? badge("clé recopiée de la source", "ok")
+          : badge("source sans clé", "warn"),
+      );
+      keyWrap.append(keyLabel, keyState);
     } else {
-      keyState.append(badge("non configurée", "warn"));
+      if (editing && provider.apiKey && provider.apiKey.configured) {
+        keyState.append(badge("configurée", "ok"), h("span", { class: "muted", text: provider.apiKey.preview }));
+      } else {
+        keyState.append(badge("non configurée", "warn"));
+      }
+      keyInput.setAttribute("placeholder", editing ? "•••• (vide = inchangé)" : "clé du fournisseur");
+      clearKey = checkbox(false, "Effacer la clé");
+      keyWrap.append(keyLabel, keyInput, keyState, clearKey.wrap);
     }
-    keyInput.setAttribute("placeholder", editing ? "•••• (vide = inchangé)" : "clé du fournisseur");
-    const clearKey = checkbox(false, "Effacer la clé");
-    keyWrap.append(keyLabel, keyInput, keyState, clearKey.wrap);
     form.append(keyWrap);
 
-    const enabledBox = checkbox(editing ? provider.enabled !== false : true, "Activé");
+    const enabledBox = checkbox(source ? source.enabled !== false : true, "Activé");
     form.append(enabledBox.wrap);
 
     openForm({
       modalId: "provider-form",
-      title: editing ? `Fournisseur — ${provider.id}` : "Nouveau fournisseur",
+      title: editing
+        ? `Fournisseur — ${provider.id}`
+        : duplicate
+          ? `Dupliquer « ${provider.label || provider.id} »`
+          : "Nouveau fournisseur",
       form,
       save: async () => {
         const body = {
@@ -1058,10 +1112,35 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
           enabled: enabledBox.input.checked,
         };
         const mcRaw = concurrencyInput.value.trim();
+
+        if (duplicate) {
+          // DUPLICATION : la clé de la source est recopiée par le SERVEUR (elle
+          // n'est ni demandée ni renvoyée) ; le type et les autres champs sont
+          // ceux saisis ici — la copie peut donc passer en `openai-responses`.
+          const overrides = { ...body, id: idInput.value.trim() };
+          overrides.maxConcurrency = mcRaw === "" ? null : Number(mcRaw);
+          const data = await apiRequest(
+            `/api/providers/${encodeURIComponent(provider.id)}/duplicate`,
+            { method: "POST", body: overrides },
+          );
+          const created = data && data.provider;
+          state.duplicatedProviderId = created && created.id ? created.id : null;
+          notify(
+            created && created.id
+              ? `Fournisseur dupliqué : « ${created.label || created.id} » (${created.id}).`
+              : "Fournisseur dupliqué.",
+          );
+          await loadProviders();
+          highlightCard(created && created.id);
+          // La marque ne sert qu'UNE fois : le prochain rendu ne la rejoue pas.
+          state.duplicatedProviderId = null;
+          return;
+        }
+
         if (mcRaw !== "") body.maxConcurrency = Number(mcRaw);
         else if (editing) body.maxConcurrency = null; // retour au défaut global
         if (editing) {
-          if (clearKey.input.checked) body.apiKey = null;
+          if (clearKey && clearKey.input.checked) body.apiKey = null;
           else if (keyInput.value.trim() !== "") body.apiKey = keyInput.value.trim();
           await apiRequest(`/api/providers/${encodeURIComponent(provider.id)}`, { method: "PUT", body });
           notify(`Fournisseur « ${provider.id} » mis à jour.`);
@@ -1074,6 +1153,30 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         await loadProviders();
       },
     });
+  }
+
+  /**
+   * Duplique un fournisseur CÔTÉ SERVEUR : ouvre le formulaire PRÉ-REMPLI avec les
+   * valeurs de la source (libellé suffixé « (copie) », id suggéré, type
+   * librement modifiable). La clé d'API n'est ni demandée ni affichée : elle est
+   * recopiée en base par le serveur. L'enregistrement crée un NOUVEAU
+   * fournisseur (`POST /api/providers/:id/duplicate`).
+   */
+  function duplicateProvider(provider) {
+    openProviderForm(provider, { duplicate: true });
+  }
+
+  /** Amène la carte donnée à l'écran (nouvelle copie en bas d'une longue liste). */
+  function highlightCard(providerId) {
+    if (!providerId) return;
+    const list = $("providers-list");
+    if (!list) return;
+    const target = Array.from(list.querySelectorAll("[data-provider-id]")).find(
+      (el) => el.getAttribute("data-provider-id") === String(providerId),
+    );
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ block: "nearest" });
+    }
   }
 
   async function deleteProvider(provider) {

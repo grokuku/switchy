@@ -31,7 +31,15 @@ import { normalizeReasoningLevel } from "./llm/reasoning.js";
 // ── Vocabulaires fermés ──
 
 /** Types de fournisseurs admis. */
-export const PROVIDER_TYPES = ["openai-compatible", "ollama-native", "anthropic", "google"] as const;
+/** Types de fournisseurs admis.
+ *
+ * `openai-responses` : même API que `openai-compatible` (auth `Bearer`, découverte
+ * `GET {baseUrl}/models`) — le format « Responses » n'est PAS choisi par le type
+ * mais par l'ENDPOINT appelé (`POST /v1/responses` ⇒ `{baseUrl}/responses`, voir
+ * `src/routes/llm.ts`). Le type sert à étiqueter le fournisseur côté catalogue
+ * et interface, et à permettre de le distinguer d'un `/v1/chat/completions`.
+ */
+export const PROVIDER_TYPES = ["openai-compatible", "openai-responses", "ollama-native", "anthropic", "google"] as const;
 export type ProviderType = (typeof PROVIDER_TYPES)[number];
 
 /**
@@ -686,6 +694,175 @@ export function updateProvider(id: string, input: unknown): ProviderRecord {
   catalog.providers[idx] = next;
   saveCatalog(catalog);
   return next;
+}
+
+/**
+ * Suffixes d'une COPIE de fournisseur : libellé « <source> (copie) »,
+ * identifiant « <source>-copie » (puis `-copie-2`, `-copie-3`… si pris).
+ * En français, comme le reste de l'interface.
+ */
+const DUPLICATE_LABEL_SUFFIX = " (copie)";
+const DUPLICATE_ID_SUFFIX = "-copie";
+const MAX_ID_LENGTH = 64;
+const MAX_LABEL_LENGTH = 200;
+
+/** Libellé de la copie : source + « (copie) », borné à 200 caractères. */
+function duplicateLabelOf(label: string): string {
+  const room = MAX_LABEL_LENGTH - DUPLICATE_LABEL_SUFFIX.length;
+  const base = label.length > room ? label.slice(0, room).trimEnd() : label;
+  return `${base || "fournisseur"}${DUPLICATE_LABEL_SUFFIX}`;
+}
+
+/**
+ * Identifiant LIBRE pour la copie (aucune collision possible) : `ID_PATTERN` est
+ * respecté (la source le respecte déjà, le suffixe n'ajoute que `[a-z0-9-]`) et
+ * la longueur reste ≤ 64 — la base est tronquée et les séparateurs de fin
+ * retirés pour ne jamais produire `foo--copie` ni un id invalide.
+ */
+function duplicateIdOf(sourceId: string, isTaken: (id: string) => boolean): string {
+  for (let n = 1; n <= 1000; n++) {
+    const suffix = n === 1 ? DUPLICATE_ID_SUFFIX : `${DUPLICATE_ID_SUFFIX}-${n}`;
+    const base = sourceId
+      .slice(0, MAX_ID_LENGTH - suffix.length)
+      .replace(/[._-]+$/, "");
+    const candidate = `${base || "provider"}${suffix}`;
+    if (ID_PATTERN.test(candidate) && !isTaken(candidate)) return candidate;
+  }
+  throw ApiError.conflict(`cannot generate a free id for a copy of "${sourceId}"`);
+}
+
+/**
+ * Champs acceptés en SURCHARGE au moment de dupliquer (liste blanche).
+ *
+ * ⚠️ `apiKey` n'y est PAS : la clé de la source est recopiée telle quelle et
+ * n'est jamais demandée ni réaffichée. Pour changer une clé, on édite ensuite
+ * la copie (`PUT /api/providers/:id`).
+ */
+export const DUPLICATE_OVERRIDE_FIELDS = [
+  "id",
+  "label",
+  "type",
+  "baseUrl",
+  "nativeUrl",
+  "systemOneUrl",
+  "maxConcurrency",
+  "enabled",
+] as const;
+
+/**
+ * Duplique un fournisseur CÔTÉ SERVEUR — la clé d'API est copiée sans jamais
+ * être exposée (elle reste `apiKey` en base, `toPublicProvider` la masque).
+ *
+ * COPIÉ : `apiKey`, `type`, `baseUrl`, `nativeUrl`, `systemOneUrl`,
+ * `maxConcurrency`, `enabled` (donc exactement ce qu'il est fastidieux de
+ * ressaisir au boulot). RÉINITIALISÉ : `id` (neuf, libre, ou la surcharge
+ * fournie), `label` (source + « (copie) », ou la surcharge fournie),
+ * `createdAt`/`updatedAt` (maintenant).
+ *
+ * `overrides` (facultatif) : `{ type, label, baseUrl, … }` — liste blanche
+ * validée par les MÊMES règles que la création (type inconnu ⇒ 400, URL
+ * invalide ⇒ 400, id déjà pris ⇒ 409). Le TYPE de la copie peut donc différer
+ * de celui de la source (ex. copie en `openai-responses`) sans toucher à la
+ * source, dont le type reste immuable en édition.
+ *
+ * Le fournisseur SOURCE n'est pas touché : la copie est un enregistrement
+ * distinct, poussé à la fin de la liste.
+ */
+export function duplicateProvider(id: string, overrides?: unknown): ProviderRecord {
+  const catalog = loadCatalog();
+  const source = catalog.providers.find((p) => p.id === id);
+  if (!source) throw ApiError.notFound(`provider "${id}" not found`);
+
+  const input = overrides === undefined || overrides === null ? {} : asRecord(overrides);
+  if (!input) throw ApiError.validation(["body must be a JSON object"]);
+
+  const allowed = new Set<string>(DUPLICATE_OVERRIDE_FIELDS);
+  const errors: string[] = [];
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) {
+      errors.push(
+        `${key}: not allowed when duplicating (allowed: ${DUPLICATE_OVERRIDE_FIELDS.join(", ")})`,
+      );
+    }
+  }
+
+  const taken = (candidate: string): boolean => catalog.providers.some((p) => p.id === candidate);
+  let newId = duplicateIdOf(id, taken);
+  if (input.id !== undefined) {
+    const wanted = requireString(input.id, "id", errors, MAX_ID_LENGTH);
+    if (wanted !== null) {
+      if (!ID_PATTERN.test(wanted)) {
+        errors.push(
+          "id: must start with a letter/digit and contain only letters, digits, dot, underscore or dash",
+        );
+      } else {
+        newId = wanted;
+      }
+    }
+  }
+
+  const now = new Date().toISOString();
+  const copy: ProviderRecord = {
+    ...source,
+    id: newId,
+    label: duplicateLabelOf(source.label),
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  if (input.label !== undefined) {
+    const label = requireString(input.label, "label", errors, MAX_LABEL_LENGTH);
+    if (label !== null) copy.label = label;
+  }
+  if (input.type !== undefined) {
+    const type = requireEnum(input.type, "type", errors, PROVIDER_TYPES);
+    if (type !== null) copy.type = type;
+  }
+  if (input.baseUrl !== undefined) {
+    const baseUrl = requireUrl(input.baseUrl, "baseUrl", errors);
+    if (baseUrl !== null) copy.baseUrl = baseUrl;
+  }
+  if (input.nativeUrl !== undefined) {
+    if (input.nativeUrl === null || input.nativeUrl === "") delete copy.nativeUrl;
+    else {
+      const raw = optionalString(input.nativeUrl, "nativeUrl", errors, 500);
+      if (raw) {
+        try {
+          new URL(raw);
+          copy.nativeUrl = raw;
+        } catch {
+          errors.push("nativeUrl: must be a valid absolute URL");
+        }
+      }
+    }
+  }
+  if (input.systemOneUrl !== undefined) {
+    // Même sémantique que `nativeUrl` : null/"" efface, une valeur valide remplace.
+    if (input.systemOneUrl === null || input.systemOneUrl === "") delete copy.systemOneUrl;
+    else {
+      const raw = validateOptionalUrl(input.systemOneUrl, "systemOneUrl", errors);
+      if (raw) copy.systemOneUrl = raw;
+    }
+  }
+  if (input.maxConcurrency !== undefined) {
+    if (input.maxConcurrency === null || input.maxConcurrency === "") {
+      delete copy.maxConcurrency; // null/"" = retour au défaut global
+    } else {
+      const mc = requireMaxConcurrency(input.maxConcurrency, "maxConcurrency", errors);
+      if (mc !== null) copy.maxConcurrency = mc;
+    }
+  }
+  if (input.enabled !== undefined) {
+    const enabled = requireBoolean(input.enabled, "enabled", errors);
+    if (enabled !== null) copy.enabled = enabled;
+  }
+
+  if (errors.length > 0) throw ApiError.validation(errors);
+  if (taken(copy.id)) throw ApiError.conflict(`provider "${copy.id}" already exists`);
+
+  catalog.providers.push(copy);
+  saveCatalog(catalog);
+  return copy;
 }
 
 export function deleteProvider(id: string): void {

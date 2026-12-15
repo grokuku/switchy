@@ -4,6 +4,8 @@
  *
  *   GET    /api/providers       → liste (clé jamais réaffichée)
  *   POST   /api/providers       → création
+ *   POST   /api/providers/:id/duplicate → COPIE d'un fournisseur (clé comprise,
+ *                                  jamais réaffichée ; 404 si la source n'existe pas)
  *   PUT    /api/providers/:id   → mise à jour (champ vide = inchangé, null = efface)
  *   DELETE /api/providers/:id   → suppression (refusée si un service l'utilise)
  *
@@ -28,6 +30,7 @@ import { Router, type Request, type Response } from "express";
 import {
   listProviders,
   createProvider,
+  duplicateProvider,
   updateProvider,
   deleteProvider,
   toPublicProvider,
@@ -105,6 +108,23 @@ router.get("/:id/models/*", async (req: Request, res: Response) => {
 router.post("/", requireCsrfForSession, rejectDefaultPassword, async (req: Request, res: Response) => {
   try {
     const provider = await runCatalogMutation(() => createProvider(req.body));
+    res.status(201).json({ provider: toPublicProviderWithCount(provider) });
+  } catch (err) {
+    const { status, body } = errorBody(err);
+    res.status(status).json(body);
+  }
+});
+
+// POST /api/providers/:id/duplicate — copie d'un fournisseur CÔTÉ SERVEUR, clé
+// d'API comprise (utile quand la clé ne peut pas être régénérée : on duplique
+// puis on édite les autres paramètres). Le corps est FACULTATIF : une liste
+// blanche de surcharges (`type`, `label`, `id`, `baseUrl`, `nativeUrl`,
+// `systemOneUrl`, `maxConcurrency`, `enabled`) permet de créer la copie avec un
+// type DIFFÉRENT de la source (ex. `openai-responses`) — `apiKey` n'en fait pas
+// partie, et la clé n'est JAMAIS renvoyée (`toPublicProvider`).
+router.post("/:id/duplicate", requireCsrfForSession, rejectDefaultPassword, async (req: Request, res: Response) => {
+  try {
+    const provider = await runCatalogMutation(() => duplicateProvider(String(req.params.id), req.body));
     res.status(201).json({ provider: toPublicProviderWithCount(provider) });
   } catch (err) {
     const { status, body } = errorBody(err);

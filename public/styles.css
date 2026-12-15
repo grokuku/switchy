@@ -2818,6 +2818,29 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   }
 }
 
+/* Fournisseur fraîchement dupliqué : rappel visuel BREF de la carte créée
+   (elle est en fin de liste, hors écran si la liste est longue). */
+@keyframes provider-duplicated-flash {
+  0%,
+  60% {
+    border-color: var(--switchy-accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--switchy-accent) 35%, transparent);
+  }
+  100% {
+    box-shadow: none;
+  }
+}
+
+.item-card.is-duplicated {
+  animation: provider-duplicated-flash 1600ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .item-card.is-duplicated {
+    animation: none;
+  }
+}
+
 .model-status {
   margin: 0;
   font-size: 12.5px;

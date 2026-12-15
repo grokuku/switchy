@@ -55,18 +55,24 @@ Liveness, aligné sur les autres services de l'écosystème. Public, sans clé.
 | --- | --- | --- |
 | `GET` | `/api/providers` | Liste (clé jamais réaffichée) |
 | `POST` | `/api/providers` | Création |
+| `POST` | `/api/providers/:id/duplicate` | **Duplication** d'un fournisseur (clé comprise, jamais réaffichée) — `404` si la source n'existe pas |
 | `PUT` | `/api/providers/:id` | Mise à jour |
 | `DELETE` | `/api/providers/:id` | Suppression (refusée `409` si un service l'utilise) |
 | `GET` | `/api/providers/:id/models` | Modèles du fournisseur (`?refresh=1` pour forcer) |
 | `GET` | `/api/providers/:id/models/:model` | Capacités d'un modèle (contexte, vision, outils, réflexion) |
 
-**Fournisseur** : `id`, `label`, `type` (`openai-compatible` \| `ollama-native` \|
-`anthropic` \| `google`), `baseUrl` (URL `/v1`), `nativeUrl?` (URL native, ex.
+**Fournisseur** : `id`, `label`, `type` (`openai-compatible` \| `openai-responses` \|
+`ollama-native` \| `anthropic` \| `google`), `baseUrl` (URL `/v1`), `nativeUrl?` (URL native, ex.
 Ollama `/api/tags`), `systemOneUrl?` (URL **complète** de l'endpoint System One ;
 absente = dérivée de `baseUrl` : `…/v1` → `…/v1/systemone`),
 **`maxConcurrency?`** (appels simultanés du **compte** ;
 absent = défaut global `SWITCHY_CONCURRENCY`, min 1 — `0` refusé),
 `apiKey` (**secret**), `enabled`.
+
+`openai-responses` : fournisseur étiqueté « Responses ». Le format de fil n'est
+pas choisi par le type mais par l'ENDPOINT appelé (`POST /v1/responses` ⇒
+`{baseUrl}/responses`) ; l'authentification (`Bearer`) et la découverte des
+modèles (`GET {baseUrl}/models`) sont celles d'`openai-compatible`.
 
 Les deux routes `/models` interrogent le fournisseur avec **sa clé** (OpenAI-
 compatible `GET {baseUrl}/models` ; Ollama natif `GET {nativeUrl}/api/tags` et
@@ -80,6 +86,34 @@ Sémantique du champ `apiKey` :
 - **absent ou chaîne vide** → inchangé ;
 - `null` → efface la clé (sentinelle explicite) ;
 - chaîne non vide → remplace la clé.
+
+### `POST /api/providers/:id/duplicate` — copie d'un fournisseur
+
+Copie **côté serveur** d'un fournisseur, **clé d'API comprise** : celle-ci reste
+en base et ne transite jamais par le navigateur (réponse = vue publique,
+`apiKey: { configured, preview }`). Utile quand la clé ne peut pas être
+régénérée : on duplique, **avec un autre type si besoin**, puis on édite le
+reste (`PUT`).
+
+- **Copié** : `apiKey`, `type`, `baseUrl`, `nativeUrl`, `systemOneUrl`,
+  `maxConcurrency`, `enabled`.
+- **Réinitialisé** : `id` (neuf, libre : `<source>-copie`, puis `-copie-2`,
+  `-copie-3`…), `label` (`<libellé source> (copie)`, borné à 200 caractères),
+  `createdAt` / `updatedAt`.
+- **Corps (facultatif)** : liste blanche de **surcharges** appliquées à la
+  copie — `id`, `label`, `type` (validé : type inconnu ⇒ `400`), `baseUrl`,
+  `nativeUrl`, `systemOneUrl`, `maxConcurrency`, `enabled`. Un champ hors liste
+  (dont **`apiKey`**) ⇒ `400` : la clé de la source est recopiée telle quelle et
+  ne se réécrit pas par la duplication (l'édition de la copie sert à ça).
+  `null`/`""` sur `nativeUrl`/`systemOneUrl`/`maxConcurrency` efface le champ
+  hérité de la source.
+- **Réponse** : `201` `{ "provider": … }` (même forme que `POST /api/providers`,
+  `modelCount` compris). La source n'est **pas** modifiée (son `type`, figé en
+  édition, reste tel quel).
+- **Erreurs** : `404` si le fournisseur source n'existe pas ; `409` si l'`id`
+  de surcharge est déjà pris ; `400` si une surcharge est invalide (type, URL,
+  nombre, champ hors liste). Une source **sans clé** se duplique quand même
+  (`apiKey.configured: false`).
 
 ## Services — `/api/services` (ADMIN : session)
 
