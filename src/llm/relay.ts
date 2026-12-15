@@ -663,9 +663,9 @@ function planReasoningRetry(
  * imposé (`pass-through`).
  *
  * On la mémorise dans `detected-levels.ts` (même mémoire que la détection par
- * `/models`, TTL 10 min) pour que l'INTERFACE cesse de proposer la liste
- * standard (`off, low, medium, high`) et affiche les vrais niveaux
- * (`describeProviderModel` la relit).
+ * `/models` — désormais PERSISTÉE sur disque, TTL 30 jours) pour que l'INTERFACE
+ * cesse de proposer la liste standard (`off, low, medium, high`) et affiche les
+ * vrais niveaux (`listProviderModels` ET `describeProviderModel` la relisent).
  *
  * ⚠️ FILTRAGE : `parseSupportedReasoningValues` ne retient que les niveaux
  * reconnus par `normalizeReasoningLevel` — une valeur exotique citée par le

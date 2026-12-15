@@ -84,11 +84,19 @@ export interface ProviderModel extends ParsedProviderModel {
   modifiedAt?: string;
 }
 
+/**
+ * Capacités d'un MODÈLE renvoyées par le DÉTAIL
+ * (`GET /api/providers/:id/models/:model`).
+ *
+ * ⚠️ `tools`, `thinking` et `vision` sont OPTIONNELS : un champ ABSENT veut
+ * dire « le fournisseur n'a rien déclaré » (inconnu), jamais « non ». Écrire
+ * `vision: parsed.capabilities.vision ?? false` inventait une capacité niée.
+ */
 export interface ProviderCapabilities {
   completion: boolean;
-  tools: boolean;
-  thinking: boolean;
-  vision: boolean;
+  tools?: boolean;
+  thinking?: boolean;
+  vision?: boolean;
 }
 
 export interface ProviderModelDetails {
@@ -259,7 +267,11 @@ export async function listProviderModels(providerId: string, opts: { refresh?: b
   const cached = modelsCache.get(key);
   if (!opts.refresh && cached && cached.expiresAt > Date.now()) {
     modelCounts.set(provider.id, cached.value.length);
-    return cached.value;
+    // ⚠️ La liste APPRISE est superposée AUSSI au cache : sans cela, une liste
+    // mise en cache 30 s avec `detected: false` (fournisseur muet) masquerait
+    // les niveaux qu'un 400 vient d'apprendre, et le sélecteur de l'interface —
+    // pré-rempli depuis CETTE liste — continuerait d'afficher la liste standard.
+    return applyLearnedReasoningLevelsToList(cached.value, provider);
   }
 
   const source = modelSourceFor(provider);
@@ -300,6 +312,9 @@ export async function listProviderModels(providerId: string, opts: { refresh?: b
       .filter((m): m is ParsedProviderModel => m !== null);
   }
 
+  // La liste en cache reste la liste BRUTE du fournisseur : l'override appris
+  // est recalculé à chaque lecture (il peut apparaître — ou expirer — entre
+  // deux requêtes sans invalider le cache de découverte).
   setCacheEntry(modelsCache, key, models);
   modelCounts.set(provider.id, models.length);
   // Niveaux DÉCLARÉS par le fournisseur (`effort.supported_levels`) : mémorisés
@@ -310,7 +325,7 @@ export async function listProviderModels(providerId: string, opts: { refresh?: b
       rememberDetectedReasoningLevels(provider, model.id, model.reasoningLevels);
     }
   }
-  return models;
+  return applyLearnedReasoningLevelsToList(models, provider);
 }
 
 // ── Capacités d'un modèle ──
@@ -527,7 +542,7 @@ export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | nul
  *
  * ⚠️ Rien d'appris ⇒ le détail est rendu TEL QUEL (comportement inchangé :
  * liste standard + `detected: false` + note).
- * ⚠️ TTL : la mémoire expire au bout de 10 min (`detected-levels.ts`), on ne la
+ * ⚠️ TTL : la mémoire expire au bout de 30 jours (`detected-levels.ts`), on ne la
  * prolonge pas ici — une valeur apprise n'est pas une vérité éternelle.
  * ⚠️ OLLAMA EXCLU : sa détection native (`/api/show` + `thinking`) est plus
  * riche et fait foi ; on ne la surcharge pas.
@@ -543,6 +558,35 @@ function applyLearnedReasoningLevels(
   if (!learned || learned.length === 0) return details;
   const { note: _note, ...rest } = details;
   return { ...rest, detected: true, reasoningLevels: [...learned] };
+}
+
+/**
+ * MÊME surcharge apprise, appliquée à la **LISTE** des modèles
+ * (`GET /api/providers/:id/models`) — pas seulement au détail.
+ *
+ * Pourquoi : le sélecteur de l'interface est pré-rempli depuis CETTE liste
+ * (`public/app.js`, `listModelInfo` déduit `detected` de la présence de
+ * `reasoningLevels`) ; sans cet override, un modèle dont les niveaux ont été
+ * appris d'un 400 continuait d'offrir la liste standard (`off, low, medium,
+ * high`) dans le formulaire de service.
+ *
+ * ⚠️ La forme de la liste n'a ni `detected` ni `note` (ces champs n'existent
+ * que dans le détail) : on ne remplace QUE `reasoningLevels`, et seulement pour
+ * les modèles dont une liste a été apprise.
+ * ⚠️ Rien d'appris ⇒ la liste est rendue TELLE QUELLE (même référence : aucun
+ * tableau réalloué, comportement inchangé).
+ * ⚠️ OLLAMA EXCLU, même critère que le détail (`isOllamaProvider`).
+ */
+function applyLearnedReasoningLevelsToList(models: ProviderModel[], provider: ProviderRecord): ProviderModel[] {
+  if (isOllamaProvider(provider)) return models;
+  let changed = false;
+  const applied = models.map((model) => {
+    const learned = detectedReasoningLevels(provider, model.id);
+    if (!learned || learned.length === 0) return model;
+    changed = true;
+    return { ...model, reasoningLevels: [...learned] };
+  });
+  return changed ? applied : models;
 }
 
 /**
@@ -639,11 +683,14 @@ export async function describeProviderModel(
         ? {
             capabilities: {
               completion: true,
-              // Règle métier d'EXÉCUTION (le détail ne distingue pas « déclaré »
-              // de « inconnu ») : `tools` indéterminé reste `true`.
+              // Règle métier d'EXÉCUTION : `tools` indéterminé reste `true`
+              // (un modèle dont on ignore tout reste outillé).
               tools: parsed.capabilities.tools ?? true,
-              thinking: parsed.capabilities.thinking ?? false,
-              vision: parsed.capabilities.vision ?? false,
+              // `thinking` / `vision` : émis SEULEMENT s'ils sont DÉCLARÉS.
+              // Un champ muet reste ABSENT (« inconnu »), jamais un `false`
+              // inventé — même règle que la LISTE (`parseOpenAiModelEntry`).
+              ...(parsed.capabilities.thinking !== undefined ? { thinking: parsed.capabilities.thinking } : {}),
+              ...(parsed.capabilities.vision !== undefined ? { vision: parsed.capabilities.vision } : {}),
             },
           }
         : {}),

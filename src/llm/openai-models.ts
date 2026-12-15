@@ -24,8 +24,12 @@ const OWNER = "switchy";
  * d'OpenAI (jamais à leur place : un client strict les ignore sans casser).
  */
 export interface OpenAiModelCapabilities {
-  /** Le service accepte-t-il des images en entrée ? */
-  vision: boolean;
+  /**
+   * Le service accepte-t-il des images en entrée ?
+   * ⚠️ ABSENT = capacité NON DÉCLARÉE par le service (« inconnu »), jamais
+   * « non » : le champ n'est écrit que s'il a été déclaré dans le catalogue.
+   */
+  vision?: boolean;
 }
 
 export interface OpenAiModel {
@@ -60,7 +64,10 @@ export function toOpenAiModel(service: ServiceRecord): OpenAiModel {
     description: service.description,
     context_length: service.contextWindow,
     max_output_tokens: service.maxOutputTokens,
-    capabilities: { vision: service.vision },
+    // `capabilities` reste TOUJOURS présent (forme stable pour les clients)
+    // mais ne contient que les drapeaux RÉELLEMENT déclarés : un service dont
+    // `vision` n'a jamais été positionné n'annonce PAS `vision: false`.
+    capabilities: typeof service.vision === "boolean" ? { vision: service.vision } : {},
   };
 }
 

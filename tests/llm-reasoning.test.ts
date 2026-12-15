@@ -16,7 +16,7 @@ import {
   parseSupportedReasoningValues,
   reasoningWireValue,
 } from "../src/llm/reasoning.js";
-import { listProviderModels } from "../src/llm/model-catalog.js";
+import { listProviderModels, describeProviderModel } from "../src/llm/model-catalog.js";
 import { detectedReasoningLevels, resetDetectedReasoningLevels } from "../src/llm/detected-levels.js";
 import { getProvider, type ProviderRecord, type ReasoningLevel, type ServiceStep } from "../src/catalog-store.js";
 import {
@@ -706,7 +706,7 @@ describe("④ correctif B — la liste apprise d'un 400 est mémorisée et vue p
     expect(details.detected).toBe(false);
   });
 
-  it("la mémoire EXPIRE (TTL 10 min) ⇒ retour à la liste standard", async () => {
+  it("la mémoire EXPIRE (TTL 30 j) ⇒ retour à la liste standard — et survit à 10 min", async () => {
     await seedLearnChat();
     mock = mock400ThenOk();
     await api(env.app).post("/api/llm/chat").send({ messages: [] });
@@ -714,13 +714,19 @@ describe("④ correctif B — la liste apprise d'un 400 est mémorisée et vue p
 
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      // 10 min + 1 s : au-delà du TTL de la mémoire apprise.
+      // 10 min + 1 s : l'ancien TTL est ABANDONNÉ — la liste apprise est encore là.
       vi.setSystemTime(new Date(Date.now() + 10 * 60_000 + 1_000));
+      expect(detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL)).toEqual(APPRIS);
+
+      // 30 jours + 1 s : au-delà du TTL long, retour honnête à la liste standard.
+      vi.setSystemTime(new Date(Date.now() + 30 * 24 * 60 * 60_000 + 1_000));
       expect(detectedReasoningLevels(getProvider(LEARN_PROVIDER)!, LEARN_MODEL)).toBeNull();
 
       mock.restore();
       mock = installMockFetch(() => jsonResponse({ data: [{ id: LEARN_MODEL }] }));
-      const details = await detailDuModele(LEARN_MODEL, true);
+      // Lecture DIRECTE du détail (sans la route admin : la session, elle, a
+      // légitimement expiré après 30 jours de voyage dans le temps).
+      const details = await describeProviderModel(LEARN_PROVIDER, LEARN_MODEL, { refresh: true });
       expect(details.reasoningLevels).toEqual(["off", "low", "medium", "high"]);
       expect(details.detected).toBe(false);
     } finally {

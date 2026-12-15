@@ -221,6 +221,62 @@ describe("GET /v1/models/:id — détail d'un service", () => {
   });
 });
 
+describe("GET /v1/models — `vision` NON DÉCLARÉE", () => {
+  it("un service créé SANS `vision` n'annonce PAS `capabilities.vision` (liste ET détail)", async () => {
+    await seedProvider(env.app, {
+      id: "p1",
+      label: "Fournisseur 1",
+      type: "openai-compatible",
+      baseUrl: PROVIDER_BASE_URL,
+      apiKey: PROVIDER_SECRET,
+    });
+    // Aucun champ `vision` : la capacité n'est PAS déclarée (jamais `false`).
+    await seedService(env.app, {
+      name: "inconnu",
+      description: "Capacité vision non déclarée",
+      principal: step("p1", "model-a"),
+      fallbacks: [],
+      contextWindow: 32000,
+      maxOutputTokens: 2000,
+      enabled: true,
+    });
+
+    const list = await api(env.app).get("/v1/models");
+    expect(list.status).toBe(200);
+    const model = (list.body.data as Record<string, unknown>[]).find((m) => m.id === "inconnu")!;
+    expect("vision" in (model.capabilities as Record<string, unknown>)).toBe(false);
+    expect(model.capabilities).toEqual({});
+
+    const detail = await api(env.app).get("/v1/models/inconnu");
+    expect(detail.status).toBe(200);
+    expect("vision" in (detail.body.capabilities as Record<string, unknown>)).toBe(false);
+  });
+
+  it("un service créé AVEC `vision: true` annonce `capabilities.vision: true` (non-régression)", async () => {
+    await seedProvider(env.app, {
+      id: "p1",
+      label: "Fournisseur 1",
+      type: "openai-compatible",
+      baseUrl: PROVIDER_BASE_URL,
+      apiKey: PROVIDER_SECRET,
+    });
+    await seedService(env.app, {
+      name: "voyant",
+      description: "Capacité vision déclarée",
+      principal: step("p1", "model-a"),
+      fallbacks: [],
+      contextWindow: 32000,
+      maxOutputTokens: 2000,
+      vision: true,
+      enabled: true,
+    });
+
+    const list = await api(env.app).get("/v1/models");
+    const model = (list.body.data as Record<string, unknown>[]).find((m) => m.id === "voyant")!;
+    expect(model.capabilities).toEqual({ vision: true });
+  });
+});
+
 describe("non-régression", () => {
   it("POST /v1/chat/completions fonctionne toujours (model = nom du service)", async () => {
     await seedCatalog();

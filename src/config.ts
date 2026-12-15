@@ -84,6 +84,19 @@ export function getKeysFile(): string {
 }
 
 /**
+ * Fichier JSON des niveaux de réflexion **APPRIS** (détection `/models` + liste
+ * citée par un 400) — voir `src/llm/detected-levels.ts`.
+ *
+ * ⚠️ C'est un CACHE d'apprentissage, pas une source de vérité : fichier absent
+ * ou corrompu ⇒ mémoire vide, jamais une erreur d'appel.
+ */
+export function getLearnedReasoningLevelsFile(): string {
+  return path.resolve(
+    readEnv("SWITCHY_LEARNED_LEVELS_FILE", path.join(getDataDir(), "learned-reasoning-levels.json")),
+  );
+}
+
+/**
  * Clé d'API optionnelle fournie par l'environnement (secret), acceptée pour les
  * OUTILS en plus des clés nommées créées depuis l'interface — comme toute clé,
  * elle ne sert qu'aux routes CHAT (les routes d'administration exigent la

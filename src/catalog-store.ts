@@ -131,7 +131,14 @@ export interface ServiceRecord {
   fallbacks: ServiceStep[];
   contextWindow: number;
   maxOutputTokens: number;
-  vision: boolean;
+  /**
+   * Capacité VISION **déclarée** (tri-état) : `true` = oui, `false` = non,
+   * `undefined` = NON DÉCLARÉE (« inconnu »).
+   * ⚠️ Un service créé sans cocher « vision » ne stocke plus `false` : écrire
+   * `false` faisait annoncer une capacité niée à `/v1/models`. Ne jamais
+   * convertir l'absence en `false` (ni ici ni dans les consommateurs).
+   */
+  vision?: boolean;
   /**
    * Priorité de file INTRINSÈQUE au service : quand une place se libère chez un
    * fournisseur, les appels des services prioritaires passent avant les autres
@@ -201,6 +208,9 @@ function normalizeService(value: Record<string, unknown>): ServiceRecord {
   const service = { ...rest } as unknown as ServiceRecord;
   service.prioritaire = service.prioritaire === true; // défaut `false` si absent
   service.rolling = service.rolling === true; // défaut `false` si absent (rétro-compatible)
+  // `vision` : tri-état. Toute valeur non booléenne (absente, `null`, chaîne
+  // d'un ancien fichier…) = « non déclarée » : on l'écarte, jamais `false`.
+  if (typeof service.vision !== "boolean") delete service.vision;
   // Étapes : `enabled` absent = activée (voir `normalizeStep`).
   if (service.principal) service.principal = normalizeStep(service.principal);
   if (Array.isArray(service.fallbacks)) {
@@ -720,7 +730,8 @@ function validateServiceBody(
   fallbacks?: ServiceStep[];
   contextWindow?: number;
   maxOutputTokens?: number;
-  vision?: boolean;
+  /** `null` = effacement explicite de la déclaration (« non déclaré »). */
+  vision?: boolean | null;
   prioritaire?: boolean;
   rolling?: boolean;
   enabled?: boolean;
@@ -775,9 +786,14 @@ function validateServiceBody(
     const maxOutputTokens = requireInteger(body.maxOutputTokens, "maxOutputTokens", errors, LIMITS.maxOutputTokens);
     if (maxOutputTokens !== null) out.maxOutputTokens = maxOutputTokens;
   }
-  if (body.vision !== undefined || mustExist) {
-    const vision = requireBoolean(body.vision ?? false, "vision", errors);
-    if (vision !== null) out.vision = vision;
+  if (body.vision !== undefined) {
+    if (body.vision === null) {
+      // Sentinelle explicite : le service redevient « vision non déclarée ».
+      out.vision = null;
+    } else {
+      const vision = requireBoolean(body.vision, "vision", errors);
+      if (vision !== null) out.vision = vision;
+    }
   }
   if (body.prioritaire !== undefined || mustExist) {
     const prioritaire = requireBoolean(body.prioritaire ?? false, "prioritaire", errors);
@@ -818,7 +834,8 @@ export function createService(input: unknown): ServiceRecord {
     fallbacks: parsed.fallbacks ?? [],
     contextWindow: parsed.contextWindow as number,
     maxOutputTokens: parsed.maxOutputTokens as number,
-    vision: parsed.vision ?? false,
+    // Absente (ou `null`) = NON DÉCLARÉE : on n'écrit pas `vision: false`.
+    ...(typeof parsed.vision === "boolean" ? { vision: parsed.vision } : {}),
     prioritaire: parsed.prioritaire ?? false,
     rolling: parsed.rolling ?? false,
     enabled: parsed.enabled ?? true,
@@ -857,7 +874,8 @@ export function updateService(name: string, input: unknown): ServiceRecord {
   if (parsed.fallbacks !== undefined) next.fallbacks = parsed.fallbacks;
   if (parsed.contextWindow !== undefined) next.contextWindow = parsed.contextWindow;
   if (parsed.maxOutputTokens !== undefined) next.maxOutputTokens = parsed.maxOutputTokens;
-  if (parsed.vision !== undefined) next.vision = parsed.vision;
+  if (parsed.vision === null) delete next.vision;
+  else if (parsed.vision !== undefined) next.vision = parsed.vision;
   if (parsed.prioritaire !== undefined) next.prioritaire = parsed.prioritaire;
   if (parsed.rolling !== undefined) next.rolling = parsed.rolling;
   if (parsed.enabled !== undefined) next.enabled = parsed.enabled;

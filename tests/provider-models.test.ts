@@ -261,14 +261,46 @@ describe("métadonnées des modèles (liste)", () => {
     expect(res.body.model.capabilities).toEqual({ completion: true, tools: true, thinking: true, vision: true });
   });
 
-  it("détail : capacité non déclarée → `false` côté EXÉCUTION, `tools` indéterminé → `true`", async () => {
+  it("détail : capacité non déclarée → champ ABSENT (jamais `false`), `tools` indéterminé → `true`", async () => {
     await seedOpenAi();
     mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { vision: true } }] }));
     const res = await admin(env.app).get("/api/providers/openai/models/m");
     expect(res.status).toBe(200);
-    // Le détail ne distingue pas « déclaré » de « inconnu » : il applique les
-    // défauts d'exécution (un modèle dont on ignore tout reste outillé).
-    expect(res.body.model.capabilities).toEqual({ completion: true, tools: true, thinking: false, vision: true });
+    // CHANGEMENT DE CONTRAT : `thinking` n'est pas déclaré → ABSENT ("inconnu"),
+    // plus de `thinking: false` inventé. `tools` indéterminé reste `true`
+    // (règle d'exécution : un modèle dont on ignore tout reste outillé).
+    expect(res.body.model.capabilities).toEqual({ completion: true, tools: true, vision: true });
+    expect("thinking" in res.body.model.capabilities).toBe(false);
+  });
+
+  it("détail : seule `{ tools: true }` déclarée → ni `vision` ni `thinking` dans la réponse", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { tools: true } }] }));
+    const res = await admin(env.app).get("/api/providers/openai/models/m");
+    expect(res.status).toBe(200);
+    const caps = res.body.model.capabilities;
+    expect(caps.tools).toBe(true);
+    expect("vision" in caps).toBe(false);
+    expect("thinking" in caps).toBe(false);
+  });
+
+  it("détail : `vision: true` déclarée → `vision: true` présent (non-régression)", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() =>
+      jsonResponse({ data: [{ id: "m", capabilities: { vision: true, tools: true, reasoning: true } }] }),
+    );
+    const res = await admin(env.app).get("/api/providers/openai/models/m");
+    expect(res.status).toBe(200);
+    expect(res.body.model.capabilities.vision).toBe(true);
+    expect(res.body.model.capabilities.thinking).toBe(true);
+  });
+
+  it("détail : `vision: false` explicitement déclarée → `vision: false` présent", async () => {
+    await seedOpenAi();
+    mock = installMockFetch(() => jsonResponse({ data: [{ id: "m", capabilities: { vision: false } }] }));
+    const res = await admin(env.app).get("/api/providers/openai/models/m");
+    expect(res.status).toBe(200);
+    expect(res.body.model.capabilities.vision).toBe(false);
   });
 });
 

@@ -181,6 +181,14 @@ describe("défauts corrigés (relecture indépendante)", () => {
     expect(js).not.toContain("hasPrefill");
   });
 
+  it("app.js : la case « vision » est un TRI-ÉTAT (non déclaré / oui / non)", async () => {
+    const js = (await request(env.app).get("/app.js")).text;
+    // Plus de case à cocher qui force l'absence en `false` (`!!service.vision`).
+    expect(js).not.toContain("checkbox(editing ? !!service.vision");
+    expect(js).toContain('label: "non déclaré (inconnu)"');
+    expect(js).toContain('vision: visionSel.value === "" ? null : visionSel.value === "true"');
+  });
+
   it("app.js : la liste des modèles n'est plus figée pour la session", async () => {
     const js = (await request(env.app).get("/app.js")).text;
     // Invalidation à l'ouverture du formulaire + `?refresh` réellement utilisé

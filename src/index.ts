@@ -31,6 +31,7 @@ import nativeRouter from "./routes/native.js";
 import callsRouter from "./routes/calls.js";
 import dashboardRouter from "./routes/dashboard.js";
 import { attachActivityWs } from "./live/ws.js";
+import { loadLearnedReasoningLevels } from "./llm/detected-levels.js";
 
 /** Version du package, lue à côté du point d'entrée (src/ comme dist/). */
 export const version: string = (() => {
@@ -164,6 +165,13 @@ if (isDirectRun) {
     );
   }
   console.log(`[switchy] admin password: ${describeAdminPasswordState()}`);
+  // Niveaux de réflexion APPRIS (persistés dans
+  // `$SWITCHY_DATA_DIR/learned-reasoning-levels.json`) : rechargés ICI, avant
+  // d'accepter la première requête — sinon la mémoire repart vide à chaque
+  // redémarrage et l'interface repropose la liste standard. Un fichier absent ou
+  // corrompu n'est PAS une erreur (cache d'apprentissage) : zéro entrée.
+  const learnedCount = loadLearnedReasoningLevels();
+  console.log(`[switchy] learned reasoning levels loaded: ${learnedCount}`);
   const server = app.listen(port, host, () => {
     console.log(`[switchy] listening on http://${host}:${port} (version ${version})`);
   });

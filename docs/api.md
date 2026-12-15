@@ -92,7 +92,9 @@ Sémantique du champ `apiKey` :
 
 **Service** : `name`, `description`, `principal` `{providerId, model, reasoning, enabled}`,
 `fallbacks[]` (mêmes champs, ordonnés), `contextWindow`, `maxOutputTokens`,
-`vision`, **`prioritaire`** (booléen : ses appels passent avant les autres quand
+`vision` (tri-état : `true` / `false` / **absent** = non déclarée ; `null`
+à la mise à jour efface la déclaration — l'absence n'est jamais convertie en
+`false`), **`prioritaire`** (booléen : ses appels passent avant les autres quand
 une place se libère chez le fournisseur), **`rolling`** (ne pas patienter : une
 étape pleine est sautée) et `enabled`.
 

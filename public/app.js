@@ -2323,8 +2323,25 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     caps.append(field("tokens de sortie max", maxOutInput));
     form.append(caps);
 
-    const visionBox = checkbox(editing ? !!service.vision : false, "Vision (entrée image)");
-    form.append(visionBox.wrap);
+    // Vision : TRI-ÉTAT (déclaré oui / déclaré non / NON DÉCLARÉ). Une case à
+    // cocher ne sait pas dire « je ne sais pas » : elle forçait l'absence en
+    // `false`, qui était ensuite annoncé comme capacité niée sur `/v1/models`.
+    // « non déclaré » n'annonce rien (capabilities.vision absent).
+    const visionSel = buildSelect(
+      [
+        { value: "", label: "non déclaré (inconnu)" },
+        { value: "true", label: "oui" },
+        { value: "false", label: "non" },
+      ],
+      editing && typeof service.vision === "boolean" ? String(service.vision) : "",
+    );
+    form.append(
+      field(
+        "Vision (entrée image)",
+        visionSel,
+        "« non déclaré » n'annonce rien à /v1/models ; « non » y annonce vision: false.",
+      ),
+    );
 
     // ⚠️ Seules les saisies d'ORIGINE UTILISATEUR posent le drapeau : une
     // écriture programmatique (pré-remplissage) ne doit jamais se protéger
@@ -2335,7 +2352,7 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     maxOutInput.addEventListener("input", () => {
       prefill.markTouched("maxOut");
     });
-    visionBox.input.addEventListener("change", () => {
+    visionSel.addEventListener("change", () => {
       prefill.markTouched("vision");
     });
     // Édition : les valeurs affichées sont « écrites par le système » (elles
@@ -2345,7 +2362,7 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
       prefill.seed({
         context: contextInput.value,
         maxOut: maxOutInput.value,
-        vision: visionBox.input.checked,
+        vision: visionSel.value,
       });
     }
 
@@ -2389,9 +2406,10 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         written.push("sortie max");
       }
       if (plan.vision !== undefined) {
-        if (visionBox.input.checked !== plan.vision) flashControl(visionBox.wrap);
-        visionBox.input.checked = plan.vision;
-        prefill.markAuto("vision", visionBox.input.checked);
+        const next = plan.vision ? "true" : "false";
+        if (visionSel.value !== next) flashControl(visionSel);
+        visionSel.value = next;
+        prefill.markAuto("vision", visionSel.value);
         written.push("vision");
       }
       return written;
@@ -2407,7 +2425,7 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
       prefill.releaseForModelChange({
         context: contextInput.value,
         maxOut: maxOutInput.value,
-        vision: visionBox.input.checked,
+        vision: visionSel.value,
       });
     }
 
@@ -2506,7 +2524,8 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
           fallbacks: shape.fallbacks,
           contextWindow: Number(contextInput.value),
           maxOutputTokens: Number(maxOutInput.value),
-          vision: visionBox.input.checked,
+          // `null` = efface la déclaration (« non déclaré », tri-état).
+          vision: visionSel.value === "" ? null : visionSel.value === "true",
           prioritaire: prioritaireBox.input.checked,
           rolling: rollingBox.input.checked,
           enabled: enabledBox.input.checked,

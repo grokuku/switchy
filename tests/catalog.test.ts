@@ -204,6 +204,59 @@ describe("services — CRUD & validation", () => {
   });
 });
 
+describe("services — `vision` TRI-ÉTAT (déclaré oui / non / non déclaré)", () => {
+  beforeEach(async () => {
+    await auth(request(env.app).post("/api/providers")).send(validProvider());
+  });
+
+  it("créer un service SANS `vision` ⇒ `ServiceRecord.vision` vaut `undefined` (plus `false`)", async () => {
+    const { vision: _omis, ...sansVision } = validService({ name: "Sans-Vision" });
+    const res = await auth(request(env.app).post("/api/services")).send(sansVision);
+    expect(res.status).toBe(201);
+    expect(res.body.service.vision).toBeUndefined();
+    expect("vision" in res.body.service).toBe(false);
+
+    // Persistance : la clé n'est PAS écrite sur disque (jamais un `false` inventé).
+    const raw = JSON.parse(readFileSync(join(env.dir, "catalog.json"), "utf-8"));
+    const stored = raw.services.find((s: { name: string }) => s.name === "Sans-Vision");
+    expect("vision" in stored).toBe(false);
+
+    const list = await auth(request(env.app).get("/api/services"));
+    expect(list.body.services[0].vision).toBeUndefined();
+  });
+
+  it("`vision: true` / `false` explicites restent stockés tels quels", async () => {
+    const oui = await auth(request(env.app).post("/api/services")).send(validService({ name: "Oui", vision: true }));
+    expect(oui.status).toBe(201);
+    expect(oui.body.service.vision).toBe(true);
+
+    const non = await auth(request(env.app).post("/api/services")).send(validService({ name: "Non", vision: false }));
+    expect(non.status).toBe(201);
+    expect(non.body.service.vision).toBe(false);
+  });
+
+  it("PUT `vision: null` efface la déclaration (retour à « non déclaré »)", async () => {
+    await auth(request(env.app).post("/api/services")).send(validService({ vision: true }));
+    const upd = await auth(request(env.app).put("/api/services/Deepseek-Fast")).send({ vision: null });
+    expect(upd.status).toBe(200);
+    expect(upd.body.service.vision).toBeUndefined();
+    expect("vision" in upd.body.service).toBe(false);
+  });
+
+  it("PUT sans `vision` conserve la déclaration existante", async () => {
+    await auth(request(env.app).post("/api/services")).send(validService({ vision: true }));
+    const upd = await auth(request(env.app).put("/api/services/Deepseek-Fast")).send({ enabled: false });
+    expect(upd.status).toBe(200);
+    expect(upd.body.service.vision).toBe(true);
+  });
+
+  it("`vision` non booléen → 400 (validation inchangée)", async () => {
+    const res = await auth(request(env.app).post("/api/services")).send(validService({ vision: "oui" }));
+    expect(res.status).toBe(400);
+    expect(res.body.errors.join(" ")).toMatch(/vision/);
+  });
+});
+
 describe("catalogue — persistance & permissions", () => {
   it("le catalogue est relu après écriture (source de vérité fichier)", async () => {
     await auth(request(env.app).post("/api/providers")).send(validProvider());
