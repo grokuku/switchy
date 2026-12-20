@@ -67,17 +67,18 @@ describe("vendor holaf — briques servies", () => {
     expect(res.text).toContain(".holaf-chart__caption");
   });
 
-  it("holaf-charts.js : 5 constructeurs exportés et version 0.5.0 (surface réellement utilisable)", async () => {
+  it("holaf-charts.js : 6 constructeurs exportés et version 0.6.0 (surface réellement utilisable)", async () => {
     const { HolafCharts } = (await import(
       "../public/vendor/holaf/holaf-charts.js"
     )) as { HolafCharts: Record<string, unknown> };
-    // 0.5.0 = ALIGNEMENT de version : l'hôte n'utilise aucune de ses options
-    // nouvelles (légende latérale, area/points/smooth). Le pin garantit que la
+    // 0.6.0 : Switchy consomme `barsGrouped` (barres groupées + `yCap`) pour la
+    // vue « barres par heure » du graphique de latence, et `points` + `axes`
+    // sur `lines` pour la vue « points et deux axes ». Le pin garantit que la
     // copie vendorisée est bien la version annoncée par le manifeste.
-    expect(HolafCharts.version).toBe("0.5.0");
+    expect(HolafCharts.version).toBe("0.6.0");
     // `pie` (0.2.0) n'est pas utilisée par Switchy, mais elle fait partie de la
     // surface installée : la vérifier attrape une copie tronquée/partielle.
-    for (const name of ["barsStacked", "stackedArea", "lines", "hbars", "pie"]) {
+    for (const name of ["barsStacked", "barsGrouped", "stackedArea", "lines", "hbars", "pie"]) {
       expect(typeof HolafCharts[name]).toBe("function");
     }
     // Mode « CSS externe » : getCss() alimente le fichier servi ci-dessus.
@@ -86,7 +87,7 @@ describe("vendor holaf — briques servies", () => {
     expect(String((HolafCharts.getCss as () => string)())).toContain(".holaf-chart {");
   });
 
-  it("holaf-charts.js 0.5.0 : infobulle ancrée en px LOCAUX (ratio de taille, jamais px écran)", async () => {
+  it("holaf-charts.js 0.6.0 : infobulle ancrée en px LOCAUX (ratio de taille, jamais px écran)", async () => {
     // Régression visée : la 0.3.0 écrivait dans style.left/style.top les px
     // ÉCRAN de getBoundingClientRect() (lui inclut le `zoom` CSS de
     // #panel-activity) → décalage mesuré de +97 à +204 px et panneau hors carte
@@ -139,7 +140,7 @@ describe("vendor holaf — briques servies", () => {
       modal: "0.7.0",
       toast: "0.8.0",
       fetch: "0.2.0",
-      charts: "0.5.0",
+      charts: "0.6.0",
     });
   });
 });
@@ -208,6 +209,15 @@ describe("vendor holaf — manifeste & empreintes pinnées", () => {
     // bien été RÉ-EXTRAIT depuis la 0.5.0 et non laissé en 0.4.0.
     expect(chartsCss).toContain("scrollbar-gutter: stable");
     expect(chartsCss).toContain(".holaf-chart-host--legend-side");
+    // 0.6.0 : `barsGrouped` ne change PAS le CSS extrait (barres, dents de scie
+    // et étiquettes portent leurs couleurs en attributs de présentation) —
+    // on vérifie donc que la copie vendorisée PORTE bien le nouveau type.
+    const chartsJs = await readFile(
+      new URL("../public/vendor/holaf/holaf-charts.js", import.meta.url),
+      "utf8",
+    );
+    expect(chartsJs).toContain("function renderBarsGrouped(");
+    expect(chartsJs).toContain("const VERSION = \"0.6.0\"");
   });
 });
 

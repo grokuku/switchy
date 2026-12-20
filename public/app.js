@@ -3886,6 +3886,92 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     return typeof raw === "number" && Number.isFinite(raw) ? raw : null;
   }
 
+  /**
+   * Options COMMUNES aux quatre graphiques (holaf-charts) :
+   *
+   *   – `fontSizePx: 11` : la brique convertit ses polices en PIXELS RÉELS
+   *     (mesure du conteneur, `ResizeObserver` interne). Sans elle, un
+   *     libellé d'axe était rendu à ~6 px dans une carte de ~600 px.
+   *   – `legend: true` : légende HTML de la brique DANS le conteneur, sous le
+   *     `<svg>` (une entrée par série, pastille à la couleur réellement
+   *     peinte) — remplace la légende que l'hôte composait à la main.
+   *   – `tooltip: true` : infobulle au survol ET au clavier (`Tab` puis
+   *     flèches, `Échap` ferme), en HTML dans le conteneur, hors du `<svg>`.
+   */
+  const chartOptions = { fontSizePx: 11, legend: true, tooltip: true };
+
+  // ── Graphique « Latence » : DEUX vues de la même série, commutables ──────
+  //
+  //   – `bars`   (variante C, DÉFAUT) : barres groupées par heure (moyenne et
+  //     maximum côte à côte), échelle linéaire PLAFONNÉE — la plus lisible
+  //     quand les heures actives sont éparses (une heure sans appel n'a AUCUNE
+  //     barre, elle ne trace pas de faux zéro) ;
+  //   – `points` (variante B) : courbes à points et DEUX axes (moyenne à
+  //     gauche, maximum à droite, chaque axe de la couleur de sa série).
+  //
+  // Le choix est mémorisé (`localStorage["switchy.latency.chartMode"]`) pour
+  // survivre au rechargement. Hors ligne de commande : la donnée reste `null`
+  // pour une heure sans appel, dans les DEUX vues (jamais transformée en 0).
+  const LATENCY_MODE_KEY = "switchy.latency.chartMode";
+  const LATENCY_MODES = {
+    bars: {
+      short: "Barres",
+      aria: "Vue : barres par heure — cliquer pour afficher les points et deux axes",
+    },
+    points: {
+      short: "Points",
+      aria: "Vue : points et deux axes — cliquer pour afficher les barres par heure",
+    },
+  };
+
+  /**
+   * Paliers lisibles du plafond de l'échelle de latence (ms) : 6 s, 12 s, 30 s,
+   * 60 s. Leur division par `ticks: 6` donne des graduations rondes
+   * (1 s, 2 s, 5 s, 10 s).
+   */
+  const LATENCY_CAPS = [6000, 12000, 30000, 60000];
+  const LATENCY_TICKS = 6;
+
+  /**
+   * Vue courante du graphique « Latence » : « bars » (variante C, défaut) ou
+   * « points » (variante B). Toute erreur de stockage (mode privé, quota)
+   * retombe sur le défaut — le graphique reste utilisable.
+   */
+  function latencyMode() {
+    try {
+      return window.localStorage.getItem(LATENCY_MODE_KEY) === "points" ? "points" : "bars";
+    } catch {
+      return "bars";
+    }
+  }
+
+  /** Persiste la vue choisie (toute erreur est non bloquante). */
+  function saveLatencyMode(mode) {
+    try {
+      window.localStorage.setItem(LATENCY_MODE_KEY, mode === "points" ? "points" : "bars");
+    } catch {
+      /* Optionnel : la vue reste appliquée jusqu'au rechargement. */
+    }
+  }
+
+  /**
+   * Plafond d'échelle de la vue « barres par heure » : premier palier lisible
+   * (6 / 12 / 30 / 60 s) AU-DESSUS du plus grand maximum observé, saturé à
+   * 60 s. Conséquence : un appel de 400 s n'écrase plus l'axe — sa barre est
+   * coupée (dents de scie) et sa valeur réelle affichée ; et quand toutes les
+   * mesures tiennent sous 6 s, l'axe se resserre au lieu de rester vide.
+   */
+  function latencyCap(series) {
+    let max = 0;
+    for (const entry of series) {
+      for (const value of entry.values) {
+        if (typeof value === "number" && Number.isFinite(value) && value > max) max = value;
+      }
+    }
+    for (const cap of LATENCY_CAPS) if (max <= cap) return cap;
+    return LATENCY_CAPS[LATENCY_CAPS.length - 1];
+  }
+
   /** Étiquettes d'une série du backend (jamais `undefined`). */
   function seriesLabels(part) {
     return part && Array.isArray(part.labels) ? part.labels : [];
@@ -3905,11 +3991,13 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
    * `<svg>` — c'est elle qui porte les noms et les pastilles aux couleurs
    * exactement peintes.
    */
-  function chartBlock(title) {
+  function chartBlock(title, extra) {
     const block = h("section", { class: "dash-block card chart-card" });
     const head = h("div", { class: "card-h" });
     const titleEl = h("h3", { class: "dash-title" });
     head.append(titleEl);
+    // Élément d'en-tête OPTIONNEL (bouton de bascule de vue, carte « Latence »).
+    if (extra) head.append(extra);
     block.append(head);
 
     const body = h("div", { class: "dash-body chart-body" });
@@ -3962,6 +4050,13 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     // autre hauteur de repère (aucune donnée n'est recalculée ici).
     // `baseHeight` = hauteur NATURELLE du bloc (celle du rendu hors grille
     // pondérée), mémorisée pour pouvoir y revenir si la fenêtre rétrécit.
+    // ⚠️ Changer de TYPE (bascule de vue du graphique « Latence ») impose une
+    // NOUVELLE instance de la brique : un handle ne change pas de constructeur.
+    // À type égal, `update()` re-rend le MÊME `<svg>` (aucun clignotement).
+    if (block.handle && block.type !== type) {
+      block.handle.destroy();
+      block.handle = null;
+    }
     block.type = type;
     block.seriesData = series;
     block.baseHeight = typeof baseHeight === "number" ? baseHeight : spec.height;
@@ -3993,12 +4088,106 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
   function buildChartsRow() {
     const callsBlock = chartBlock("Appels dans le temps");
     const tokensBlock = chartBlock("Tokens dans le temps");
-    const latencyBlock = chartBlock("Latence");
+    const latencyBlock = chartBlock("Latence", latencyToggleButton());
+    // Le bouton vit dans l'en-tête de la carte ; on garde sa poignée sur le
+    // bloc pour que `paintLatency()` mette à jour son libellé et son aria.
+    latencyBlock.toggle = latencyBlock.block.querySelector(".chart-toggle");
     const byKeyBlock = chartBlock("Répartition par clé");
     const trends = h("div", { class: "dash-row dash-row--trends" });
     trends.append(callsBlock.block, tokensBlock.block, latencyBlock.block);
     chartsRow = { trends, calls: callsBlock, tokens: tokensBlock, latency: latencyBlock, byKey: byKeyBlock };
     return chartsRow;
+  }
+
+  /**
+   * Petit bouton de BASCULE de la vue du graphique « Latence » (C ⇄ B), posé
+   * dans l'en-tête de la carte. Vrai `<button type="button">`, libellé court
+   * (« Barres » / « Points »), `aria-label` + `title` explicites (vue courante
+   * ET action). Il ne recharge rien : `toggleLatencyView()` redessine
+   * UNIQUEMENT cette carte, depuis la dernière série reçue (aucun appel API).
+   */
+  function latencyToggleButton() {
+    return h("button", {
+      class: "chart-toggle",
+      attrs: { type: "button" },
+      on: { click: () => toggleLatencyView(chartsRow && chartsRow.latency) },
+    });
+  }
+
+  /**
+   * Met le bouton de bascule en accord avec la vue COURANTE (libellé, `title`,
+   * `aria-label`, `data-mode`). Appelé après chaque rendu du graphique et à la
+   * création : le bouton ne peut jamais annoncer autre chose que ce qui est
+   * dessiné.
+   */
+  function syncLatencyToggle(block) {
+    const btn = block && block.toggle;
+    if (!btn) return;
+    const mode = latencyMode();
+    const meta = LATENCY_MODES[mode];
+    btn.textContent = meta.short;
+    btn.setAttribute("aria-label", meta.aria);
+    btn.setAttribute("title", meta.aria);
+    btn.setAttribute("data-mode", mode);
+  }
+
+  /**
+   * Bascule C ⇄ B : enregistre le choix, redessine LA CARTE « Latence » (même
+   * série, aucune requête) puis laisse `fitCharts()` recalculer sa hauteur.
+   */
+  function toggleLatencyView(block) {
+    saveLatencyMode(latencyMode() === "bars" ? "points" : "bars");
+    if (block && Array.isArray(block.seriesData)) {
+      paintLatency(block, block.seriesData, Array.isArray(block.labels) ? block.labels : []);
+    }
+    scheduleFit();
+  }
+
+  /**
+   * Graphique « Latence » : deux VUES de la même série.
+   *
+   *   – vue par défaut (`latencyMode() === "bars"`) : **barres groupées** par
+   *     heure (`barsGrouped`), moyenne (vert) et maximum (jaune) côte à côte,
+   *     échelle linéaire **plafonnée** (`latencyCap`) : une heure sans appel
+   *     n'a AUCUNE barre, et un pic hors plafond est coupé (dents de scie) avec
+   *     sa valeur réelle affichée ;
+   *   – vue « points » : `lines` avec **marqueurs** (`points: true`) et **deux
+   *     axes** (`axes.right`) — moyenne à gauche, maximum à droite, chaque axe
+   *     de la couleur de sa série.
+   *
+   * ⚠️ Dans les DEUX vues, un seau `null` reste un TROU : aucune barre de 0,
+   * aucun trait tiré à travers.
+   */
+  function paintLatency(block, series, labels) {
+    block.labels = labels;
+    const entries = series.map((entry) => ({
+      name: entry.name,
+      tone: entry.tone,
+      dashed: Boolean(entry.dashed),
+      values: entry.values,
+    }));
+    if (latencyMode() === "points") {
+      paintChart(block, "lines", series, {
+        ...chartOptions,
+        labels,
+        series: entries,
+        unit: "ms",
+        height: 224,
+        points: true,
+        axes: { left: "moyenne · ms", right: "maximum · ms" },
+      });
+    } else {
+      paintChart(block, "barsGrouped", series, {
+        ...chartOptions,
+        labels,
+        series: entries,
+        unit: "ms",
+        height: 224,
+        ticks: LATENCY_TICKS,
+        yCap: latencyCap(series),
+      });
+    }
+    syncLatencyToggle(block);
   }
 
   /**
@@ -4224,20 +4413,6 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     const data = series && typeof series === "object" ? series : {};
     const parts = chartsRow || buildChartsRow();
 
-    /**
-     * Options COMMUNES aux quatre graphiques (holaf-charts 0.3.0) :
-     *
-     *   – `fontSizePx: 11` : la brique convertit ses polices en PIXELS RÉELS
-     *     (mesure du conteneur, `ResizeObserver` interne). Sans elle, un
-     *     libellé d'axe était rendu à ~6 px dans une carte de ~600 px.
-     *   – `legend: true` : légende HTML de la brique DANS le conteneur, sous le
-     *     `<svg>` (une entrée par série, pastille à la couleur réellement
-     *     peinte) — remplace la légende que l'hôte composait à la main.
-     *   – `tooltip: true` : infobulle au survol ET au clavier (`Tab` puis
-     *     flèches, `Échap` ferme), en HTML dans le conteneur, hors du `<svg>`.
-     */
-    const chartOptions = { fontSizePx: 11, legend: true, tooltip: true };
-
     // ── 1. Appels : barres empilées OK / interrompu / erreur ──
     const callLabels = seriesLabels(data.calls);
     const callBuckets = seriesBuckets(data.calls);
@@ -4269,25 +4444,14 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
       height: 224,
     });
 
-    // ── 3. Latence : deux courbes (moyenne pleine, maximum pointillé) ──
+    // ── 3. Latence : deux VUES commutables (barres par heure / points + 2 axes) ──
     const latencyLabels = seriesLabels(data.latency);
     const latencyBuckets = seriesBuckets(data.latency);
     const latencySeries = [
       { name: "moyenne", tone: "ok", values: latencyBuckets.map((bucket) => (bucket ? seriesValue(bucket.avgMs) : null)) },
       { name: "maximum", tone: "warn", dashed: true, values: latencyBuckets.map((bucket) => (bucket ? seriesValue(bucket.maxMs) : null)) },
     ];
-    paintChart(parts.latency, "lines", latencySeries, {
-      ...chartOptions,
-      labels: latencyLabels,
-      series: latencySeries.map((entry) => ({
-        name: entry.name,
-        tone: entry.tone,
-        dashed: Boolean(entry.dashed),
-        values: entry.values,
-      })),
-      unit: "ms",
-      height: 224,
-    });
+    paintLatency(parts.latency, latencySeries, latencyLabels);
 
     // ── 4. Répartition par clé : barres horizontales ──
     const keyRows = Array.isArray(data.byKey) ? data.byKey : [];

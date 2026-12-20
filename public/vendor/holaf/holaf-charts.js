@@ -1,21 +1,22 @@
 /* ═══════════════════════════════════════════════════════════════════════════
- * Holaf UI — Brique HolafCharts · version 0.5.0
+ * Holaf UI — Brique HolafCharts · version 0.6.0
  * ─────────────────────────────────────────────────────────────────────────────
  * Graphiques SVG NATIFS (createElementNS), zéro dépendance runtime, aucun
- * <canvas>. Cinq constructeurs, chacun rendant un handle commun
+ * <canvas>. Six constructeurs, chacun rendant un handle commun
  * { el, svg, update(next), destroy() } :
  *
  *   HolafCharts.barsStacked(el, { labels, series })   barres empilées
+ *   HolafCharts.barsGrouped(el, { labels, series, yCap })  barres GROUPÉES (0.6.0)
  *   HolafCharts.stackedArea(el, { labels, series })   aires empilées (1..2 séries)
  *   HolafCharts.lines(el,       { labels, series, axes })  courbes (axes dual explicite)
  *   HolafCharts.hbars(el,       { labels, values })   barres horizontales
  *   HolafCharts.pie(el,         { labels, values })   camembert / anneau (`donut`)
  *
- *   Les cinq acceptent `fontSizePx` (taille de texte en PIXELS RÉELS,
+ *   Les six acceptent `fontSizePx` (taille de texte en PIXELS RÉELS,
  *   cf. contrainte 7) : sans cette option, les tailles historiques en unités
  *   viewBox sont conservées à l'identique.
  *
- *   Les cinq acceptent `legend` et `colors` (0.2.0, cf. contraintes 8 et 9),
+ *   Les six acceptent `legend` et `colors` (0.2.0, cf. contraintes 8 et 9),
  *   ainsi que `tooltip` (0.3.0, cf. contrainte 11) : INFOBULLE AU SURVOL,
  *   opt-in, atteignable au CLAVIER. `legend.position` accepte "top" |
  *   "bottom" | "left" | "right" (0.5.0, contrainte 12 : les deux dernières
@@ -195,6 +196,24 @@
  *    les points RÉELS (jamais sur la courbe lissée). Sur un trou (`null`) : ni
  *    aire ni marqueur — le trou reste un trou.
  *
+ * 14. BARRES GROUPÉES (`barsGrouped`, 0.6.0) — plusieurs séries CÔTE À CÔTE
+ *    dans la bande de chaque catégorie (séries[0] à gauche, puis à droite).
+ *    `null` = TROU : AUCUNE barre n'est dessinée pour cette série à cette
+ *    catégorie — jamais une barre de 0 (respect strict de « null ≠ 0 »).
+ *    PLAFOND D'ÉCHELLE (`yCap`, nombre fini > 0) : l'axe s'arrête exactement à
+ *    cette valeur (graduations régulières = yCap / `ticks`) et toute valeur qui
+ *    la dépasse est TRONQUÉE : la barre devient un POLYGONE À SOMMET EN DENTS
+ *    DE SCIE, sa valeur RÉELLE est écrite au-dessus (`format(v) + " ↑"`), et
+ *    la légende reçoit une entrée qui DIT que l'échelle est plafonnée — un pic
+ *    hors échelle reste donc lisible ET honnête (valeur réelle affichée,
+ *    jamais confondue avec le plafond). Sans `yCap`, l'échelle est la même
+ *    échelle « ronde » que les autres types et rien n'est tronqué.
+ *    Deux étiquettes de valeurs tronquées ne se chevauchent jamais : la
+ *    seconde (et les suivantes) est omise si sa place est déjà prise — la
+ *    donnée reste dans l'infobulle, la légende et l'aria-label.
+ *    `barsGrouped` accepte `legend`, `tooltip`, `fontSizePx`, `colors`,
+ *    `unit`, `format`, `ticks`, `height`, `axes`, `aria`, `labelEvery`.
+ *
  * ─── HORS PÉRIMÈTRE (voir js/README-holaf-charts.md) ────────────────────────
  * zoom / pan · légendes cliquables · export image · animations · double axe
  * AUTOMATIQUE (celui de `lines` doit être demandé explicitement) · conversion
@@ -213,7 +232,7 @@
 const HolafCharts = (function () {
     "use strict";
 
-    const VERSION = "0.5.0";
+    const VERSION = "0.6.0";
 
     // ─── Constantes ──────────────────────────────────────────────────────────
     const SVG_NS = "http://www.w3.org/2000/svg";
@@ -282,6 +301,15 @@ const HolafCharts = (function () {
     const DEFAULT_SMOOTH_TENSION = 0.4;
     const MAX_SMOOTH_TENSION = 1;
 
+    // ─── Barres groupées (0.6.0) ───────────────────────────────────────────
+    // Profondeur de la DENT DE SCIE d'une barre tronquée, en multiple de la
+    // taille de police (une dent plus petite qu'un trait ne se verrait pas) et
+    // bornée par la largeur de la barre : elle ne dépasse jamais la barre.
+    const CLIP_TOOTH_RATIO = 0.7;
+    // Hauteur réservée AU-DESSUS du sommet en dents de scie pour écrire la
+    // valeur réelle, en multiple de la taille de police.
+    const CLIP_LABEL_RATIO = 1.5;
+
     // ─── Légende latérale (0.5.0) ─────────────────────────────────────────────
     // Classe de MISE EN PAGE posée sur le CONTENEUR (jamais la propriété en
     // ligne) et seulement pour position "left" / "right" : le conteneur devient
@@ -331,6 +359,7 @@ const HolafCharts = (function () {
 
     const KIND = {
         bars: "Barres empilées",
+        grouped: "Barres groupées",
         area: "Aires empilées",
         lines: "Courbes",
         hbars: "Barres horizontales",
@@ -988,6 +1017,12 @@ const HolafCharts = (function () {
         else if (typeof o.smooth === "number" && Number.isFinite(o.smooth) && o.smooth > 0) {
             smooth = Math.min(MAX_SMOOTH_TENSION, o.smooth);
         }
+        // Plafond d'échelle (`yCap`, 0.6.0 — `barsGrouped`) : nombre fini > 0 ⇒
+        // l'axe s'arrête à cette valeur et les barres au-delà sont TRONQUÉES
+        // (dents de scie + valeur réelle + entrée de légende). 0 / absent /
+        // invalide ⇒ aucune troncature (échelle « ronde » habituelle).
+        let yCap = 0;
+        if (typeof o.yCap === "number" && Number.isFinite(o.yCap) && o.yCap > 0) yCap = o.yCap;
         // Hauteur par défaut : un camembert carré n'a pas besoin de 220 unités
         // de haut sur 1000 de large (le disque serait minuscule).
         const defaultHeight = type === "pie" ? DEFAULT_PIE_HEIGHT : DEFAULT_HEIGHT;
@@ -1027,6 +1062,8 @@ const HolafCharts = (function () {
             areaOpacity,
             pointRadius,
             smooth,
+            // Plafond d'échelle (`barsGrouped`, 0.6.0) : 0 ⇒ aucun plafond.
+            yCap,
             // Seuil d'espacement des marqueurs (exposé pour les tests et les
             // hôtes qui veulent prévenir leur utilisateur).
             pointSpacingThreshold: POINT_SPACING_THRESHOLD,
@@ -1135,8 +1172,13 @@ const HolafCharts = (function () {
     }
 
     // ─── Axe Y (graduations + libellés) ──────────────────────────────────────
-    function renderYAxis(parent, geo, scale, spec, side) {
+    // `fill` (0.6.0) : couleur des LIBELLÉS de cet axe — l'axe droit d'un graphe
+    // à deux axes porte la couleur de SA série (la gauche celle de la sienne),
+    // pour que l'on sache d'un coup d'œil quelle échelle va avec quelle courbe.
+    // Absent ⇒ encre habituelle (comportement inchangé).
+    function renderYAxis(parent, geo, scale, spec, side, fill) {
         const right = side === "right";
+        const ink = fill || INK.label;
         const g = decor(mk("g", { class: "holaf-chart__axis holaf-chart__axis--y" }, parent));
         const xLabel = right ? geo.x1 + 6 : geo.x0 - 6;
         const anchor = right ? "start" : "end";
@@ -1164,7 +1206,7 @@ const HolafCharts = (function () {
                 anchor,
                 baseline: "middle",
                 fontSize: spec.font.axis,
-                fill: INK.label,
+                fill: ink,
             });
         }
         return g;
@@ -1203,21 +1245,25 @@ const HolafCharts = (function () {
     }
 
     // ─── Sur-titre (unité / axes) ────────────────────────────────────────────
-    function renderCaption(parent, spec, geo) {
+    // `inks` (0.6.0) : `{ left, right }` — couleur des deux sur-titres, alignée
+    // sur celle des libellés de l'axe correspondant (graphe à deux axes).
+    function renderCaption(parent, spec, geo, inks) {
         const g = decor(mk("g", { class: "holaf-chart__captions" }, parent));
+        const leftInk = (inks && inks.left) || INK.label;
+        const rightInk = (inks && inks.right) || INK.label;
         const left = spec.axes.left || spec.unit;
         if (left) {
             text(g, "holaf-chart__caption", geo.x0, geo.y0 - 4, left, {
                 anchor: "start",
                 fontSize: spec.font.caption,
-                fill: INK.label,
+                fill: leftInk,
             });
         }
         if (spec.axes.right) {
             text(g, "holaf-chart__caption", geo.x1, geo.y0 - 4, spec.axes.right, {
                 anchor: "end",
                 fontSize: spec.font.caption,
-                fill: INK.label,
+                fill: rightInk,
             });
         }
         return g;
@@ -1278,6 +1324,154 @@ const HolafCharts = (function () {
         renderXAxis(root, geo, spec);
         renderCaption(root, spec, geo);
         return { totals, geo, scale, legend: seriesLegend(spec) };
+    }
+
+    // ─── Rendu : barres groupées (0.6.0, contrainte 14) ───────────────────────
+    // Une barre PAR SÉRIE ET PAR CATÉGORIE, côte à côte dans la bande de la
+    // catégorie (series[0] à gauche, series[1] à sa droite…).
+    //   – `null` = TROU : aucune barre pour cette série à cette catégorie
+    //     (jamais une barre de 0 : `null` ≠ `0`) ;
+    //   – `yCap` : échelle linéaire PLAFONNÉE ; une valeur qui la dépasse est
+    //     dessinée en barre TRONQUÉE (sommet en dents de scie) avec sa valeur
+    //     RÉELLE écrite au-dessus (`format(v) + " ↑"`).
+    function renderBarsGrouped(root, spec) {
+        const pad = padFor({ left: 54, right: 16, top: 16, bottom: 30 }, spec);
+        const geo = cartesianGeo(spec, pad);
+        const seriesCount = Math.max(1, spec.series.length);
+
+        // Maximum FINI de TOUTES les séries (un trou n'est jamais compté).
+        let maxValue = 0;
+        for (let s = 0; s < spec.series.length; s++) {
+            const clean = spec.series[s].clean;
+            for (let i = 0; i < geo.n; i++) {
+                const v = clean[i];
+                if (typeof v === "number" && v > maxValue) maxValue = v;
+            }
+        }
+        // `yCap` : échelle EXACTEMENT plafonnée (graduations régulières =
+        // yCap / `ticks`) ; sinon échelle « ronde » habituelle.
+        const capped = spec.yCap > 0;
+        const scale = capped
+            ? { max: spec.yCap, step: spec.yCap / spec.ticks, intervals: spec.ticks }
+            : niceScale(maxValue, spec.ticks);
+
+        renderYAxis(root, geo, scale, spec, "left");
+
+        // Largeur du GROUPE (une catégorie) : même gouttière que les barres
+        // empilées ; chaque série reçoit un créneau égal du groupe, avec une
+        // petite gouttière interne (12 % du créneau, plafonnée à 2 unités).
+        const groupW = barWidthFor(geo.band);
+        const slotW = groupW / seriesCount;
+        const barW = Math.max(0.5, slotW - Math.min(slotW * 0.12, 2));
+        const slotX = (i, s) =>
+            geo.x0 + geo.band * (i + 0.5) - groupW / 2 + slotW * s + (slotW - barW) / 2;
+
+        // Sommet en dents de scie : profondeur bornée par la barre, et place
+        // réservée AU-DESSUS pour écrire la valeur réelle (sans sortir du cadre).
+        const tooth = Math.max(2, Math.min(barW * 0.8, spec.font.value * CLIP_TOOTH_RATIO));
+        const cutGap = Math.min(geo.plotH * 0.4, Math.max(2, spec.font.value * CLIP_LABEL_RATIO));
+        const cutTop = geo.y0 + cutGap;
+
+        const seriesG = decor(mk("g", { class: "holaf-chart__series" }, root));
+        const clipped = [];
+        for (let s = 0; s < spec.series.length; s++) {
+            const serie = spec.series[s];
+            const fill = toneColor(serie.tone);
+            for (let i = 0; i < geo.n; i++) {
+                const v = serie.clean[i];
+                if (typeof v !== "number") continue; // TROU : aucune barre
+                const x = slotX(i, s);
+                if (!(capped && v > scale.max)) {
+                    const yTop = geo.y1 - (v / scale.max) * geo.plotH;
+                    decor(
+                        mk(
+                            "rect",
+                            {
+                                class: "holaf-chart__bar",
+                                x: r2(x),
+                                y: r2(yTop),
+                                width: r2(barW),
+                                height: r2(Math.max(0, geo.y1 - yTop)),
+                                fill,
+                                "data-i": i,
+                                "data-s": s,
+                            },
+                            seriesG
+                        )
+                    );
+                    continue;
+                }
+                // Barre TRONQUÉE : corps plein jusqu'au sommet en dents de scie.
+                const pts = [
+                    [x, geo.y1],
+                    [x, cutTop + tooth * 0.6],
+                    [x + barW * 0.25, cutTop + tooth],
+                    [x + barW * 0.5, cutTop],
+                    [x + barW * 0.75, cutTop + tooth],
+                    [x + barW, cutTop + tooth * 0.6],
+                    [x + barW, geo.y1],
+                ]
+                    .map((p) => r2(p[0]) + "," + r2(p[1]))
+                    .join(" ");
+                decor(
+                    mk(
+                        "polygon",
+                        {
+                            class: "holaf-chart__bar holaf-chart__bar--clipped",
+                            points: pts,
+                            fill,
+                            "data-i": i,
+                            "data-s": s,
+                            "data-clipped": "true",
+                        },
+                        seriesG
+                    )
+                );
+                clipped.push({ s, v, cx: x + barW / 2 });
+            }
+        }
+
+        // Valeur RÉELLE de chaque barre tronquée, juste au-dessus de sa dent.
+        // Deux étiquettes ne se chevauchent JAMAIS : la suivante est omise si
+        // sa place est déjà prise (la donnée reste dans l'infobulle, la légende
+        // et l'aria-label) — et l'étiquette est ramenée dans le cadre.
+        const noteG = decor(mk("g", { class: "holaf-chart__clipped-labels" }, root));
+        let lastRight = -Infinity;
+        for (let k = 0; k < clipped.length; k++) {
+            const c = clipped[k];
+            const label = spec.format(c.v) + " ↑";
+            const half = (label.length * CHAR_W * spec.font.value) / 2;
+            const cx = Math.min(Math.max(c.cx, geo.x0 + half), geo.x1 - half);
+            if (cx - half < lastRight) continue; // chevauchement : étiquette omise
+            lastRight = cx + half;
+            text(noteG, "holaf-chart__value holaf-chart__value--clipped", cx, cutTop - spec.font.value * 0.35, label, {
+                anchor: "middle",
+                fontSize: spec.font.value,
+                fill: toneColor(spec.series[c.s].tone),
+            });
+        }
+
+        renderXAxis(root, geo, spec);
+        renderCaption(root, spec, geo);
+
+        // Légende : une entrée par série, PLUS une entrée qui DIT que l'axe est
+        // plafonné dès que `yCap` est en vigueur (jamais un plafond silencieux).
+        const legend = seriesLegend(spec);
+        if (capped) {
+            legend.push({
+                label:
+                    "échelle plafonnée à " +
+                    spec.format(spec.yCap) +
+                    (spec.unit ? " " + spec.unit : "") +
+                    " — au-delà, la barre est coupée (valeur réelle affichée)",
+                color: INK.label,
+            });
+        }
+
+        const totals = spec.series.length
+            ? spec.series[0].clean.slice(0, geo.n).map((v) => (typeof v === "number" ? v : null))
+            : [];
+        return { totals, geo, scale, legend };
     }
 
     // ─── Rendu : aires empilées ──────────────────────────────────────────────
@@ -1453,8 +1647,15 @@ const HolafCharts = (function () {
             scaleRight = niceScale(maxRight, spec.ticks);
         }
 
-        renderYAxis(root, geo, scaleLeft, spec, "left");
-        if (scaleRight) renderYAxis(root, geo, scaleRight, spec, "right");
+        // Libellés d'axe COLORÉS par série quand l'axe est double (0.6.0) :
+        // l'échelle de gauche appartient à series[0], celle de droite à
+        // series[1] — chacune prend la couleur de sa courbe. Sans axe droit,
+        // les libellés gardent l'encre habituelle (comportement inchangé).
+        const axisLeftInk = dual ? toneColor(spec.series[0].tone) : INK.label;
+        const axisRightInk = dual ? toneColor(spec.series[1].tone) : INK.label;
+
+        renderYAxis(root, geo, scaleLeft, spec, "left", axisLeftInk);
+        if (scaleRight) renderYAxis(root, geo, scaleRight, spec, "right", axisRightInk);
 
         // Segments par série, calculés UNE fois : les aires, les courbes et les
         // marqueurs partagent exactement la même géométrie.
@@ -1576,7 +1777,7 @@ const HolafCharts = (function () {
             }
         }
         renderXAxis(root, geo, spec);
-        renderCaption(root, spec, geo);
+        renderCaption(root, spec, geo, { left: axisLeftInk, right: axisRightInk });
         const totals = spec.series.length
             ? spec.series[0].clean.slice(0, geo.n).map((v) => (typeof v === "number" ? v : null))
             : [];
@@ -1850,8 +2051,11 @@ const HolafCharts = (function () {
         let out =
             kind + " — " + spec.n + (spec.n > 1 ? " points" : " point") + unitPart +
             " : total " + fmt(sum) + ", de " + fmt(min) + " à " + fmt(max);
-        if (spec.series.length > 1 && spec.type === "lines") {
+        if (spec.series.length > 1 && (spec.type === "lines" || spec.type === "grouped")) {
             out += ", " + spec.series.length + " séries";
+        }
+        if (spec.type === "grouped" && spec.yCap > 0) {
+            out += ", échelle plafonnée à " + fmt(spec.yCap);
         }
         if (iMax >= 0) {
             const label = spec.labelAt(iMax);
@@ -2514,6 +2718,7 @@ const HolafCharts = (function () {
 
             let result;
             if (type === "bars") result = renderBarsStacked(svg, spec);
+            else if (type === "grouped") result = renderBarsGrouped(svg, spec);
             else if (type === "area") result = renderStackedArea(svg, spec);
             else if (type === "lines") result = renderLines(svg, spec);
             else if (type === "pie") result = renderPie(svg, spec);
@@ -2612,6 +2817,11 @@ const HolafCharts = (function () {
     function barsStacked(container, options) {
         return createChart(container, "bars", options);
     }
+    // Barres groupées (0.6.0) : plusieurs séries côte à côte par catégorie,
+    // `null` = aucune barre, plafond d'échelle optionnel (`yCap`).
+    function barsGrouped(container, options) {
+        return createChart(container, "grouped", options);
+    }
     function stackedArea(container, options) {
         return createChart(container, "area", options);
     }
@@ -2628,6 +2838,7 @@ const HolafCharts = (function () {
     return {
         version: VERSION,
         barsStacked,
+        barsGrouped,
         stackedArea,
         lines,
         hbars,

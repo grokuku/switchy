@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup 0 — Latence 24 h · état actuel (pour comparer)</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --card: #131826;
+    --border: #26304a;
+    --text: #e6eaf2;
+    --muted: #93a0b8;
+    --ok: #34d399;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 28px 24px 40px;
+    display: flex;
+    justify-content: center;
+  }
+  .wrap { width: 920px; max-width: 100%; }
+  .kicker {
+    font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 10px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px 14px;
+  }
+  .head { margin-bottom: 6px; }
+  .head h1 { font-size: 13px; letter-spacing: .1em; font-weight: 700; margin: 0; }
+  .head .sub { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+  .chart { width: 100%; margin-top: 4px; }
+  .chart svg { display: block; width: 100%; height: auto; font-family: inherit; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 4px 16px;
+    margin: 8px 0 0; padding: 0; list-style: none;
+    font-size: 12px; color: var(--muted);
+  }
+  .legend li { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .swatch { width: 12px; height: 3px; border-radius: 2px; background: currentColor; }
+  .legend .swatch--dash {
+    background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px);
+  }
+  .note { font-size: 11px; color: var(--muted); margin: 10px 0 0; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="kicker">Mockup 0 · état actuel (référence)</p>
+  <section class="card">
+    <div class="head">
+      <h1>LATENCE · 24 H</h1>
+      <p class="sub">Rendu actuel : deux courbes sur une seule échelle 0 → 400 s, sans marqueurs</p>
+    </div>
+    <div class="chart" id="chart"></div>
+    <ul class="legend">
+      <li><span class="swatch" style="color: var(--ok)"></span>moyenne</li>
+      <li><span class="swatch swatch--dash" style="color: var(--warn)"></span>maximum</li>
+    </ul>
+    <p class="note">
+      Reproduction de l'existant avec les mêmes données : la moyenne est écrasée en bas par le pic à 400 s,
+      et chaque trou coupe la ligne (traits isolés, on ne distingue plus la tendance).
+    </p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var DATA = [
+    { h: "08h", avg: 4200,   max: 6100 },
+    { h: "09h", avg: 5600,   max: 9200 },
+    { h: "10h", avg: 3900,   max: 5400 },
+    { h: "11h", avg: null,   max: null },
+    { h: "12h", avg: null,   max: null },
+    { h: "13h", avg: null,   max: null },
+    { h: "14h", avg: 8400,   max: 14200 },
+    { h: "15h", avg: 11200,  max: 21500 },
+    { h: "16h", avg: 24800,  max: 41600 },
+    { h: "17h", avg: 31500,  max: 52800 },
+    { h: "18h", avg: null,   max: null },
+    { h: "19h", avg: null,   max: null },
+    { h: "20h", avg: null,   max: null },
+    { h: "21h", avg: 6900,   max: 11800 },
+    { h: "22h", avg: 5100,   max: 8700 },
+    { h: "23h", avg: null,   max: null },
+    { h: "00h", avg: null,   max: null },
+    { h: "01h", avg: 2300,   max: 3400 },
+    { h: "02h", avg: null,   max: null },
+    { h: "03h", avg: null,   max: null },
+    { h: "04h", avg: null,   max: null },
+    { h: "05h", avg: null,   max: null },
+    { h: "06h", avg: null,   max: null },
+    { h: "07h", avg: 6100,   max: 400000 }
+  ];
+
+  var N = DATA.length;
+  var W = 880, H = 300;
+  var M = { t: 22, r: 20, b: 40, l: 74 };
+  var plotW = W - M.l - M.r;
+  var plotH = H - M.t - M.b;
+  var Y_MAX = 400000, Y_STEP = 100000;
+
+  var C = {
+    ok: "#34d399",
+    warn: "#fbbf24",
+    grid: "rgba(255,255,255,.07)",
+    axis: "#26304a",
+    muted: "#93a0b8"
+  };
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function xCentered(i) { return M.l + (plotW * (i + 0.5)) / N; }
+  function yOf(v) { return M.t + plotH - (plotH * Math.min(v, Y_MAX)) / Y_MAX; }
+  function sec(ms) { return (ms / 1000) + " s"; }
+
+  var out = [];
+  out.push('<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="État actuel du graphique de latence sur 24 heures">');
+
+  for (var v = 0; v <= Y_MAX; v += Y_STEP) {
+    var y = yOf(v);
+    out.push('<line x1="' + M.l + '" y1="' + y + '" x2="' + (M.l + plotW) + '" y2="' + y + '" stroke="' + (v === 0 ? C.axis : C.grid) + '" stroke-width="1"/>');
+    out.push('<text x="' + (M.l - 10) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="' + C.muted + '">' + sec(v) + '</text>');
+  }
+  out.push('<text x="' + (M.l - 10) + '" y="' + (M.t - 6) + '" text-anchor="end" font-size="10" fill="' + C.muted + '">ms</text>');
+
+  DATA.forEach(function (d, idx) {
+    if (idx % 2 !== 0) return;
+    out.push('<text x="' + xCentered(idx) + '" y="' + (M.t + plotH + 18) + '" text-anchor="middle" font-size="11" fill="' + C.muted + '">' + esc(d.h) + '</text>');
+  });
+
+  function draw(key, color, dashed) {
+    var segs = [], cur = [];
+    DATA.forEach(function (d, idx) {
+      if (d[key] === null) { if (cur.length) segs.push(cur); cur = []; }
+      else cur.push(idx);
+    });
+    if (cur.length) segs.push(cur);
+    segs.forEach(function (seg) {
+      if (seg.length === 1) {
+        // Un point isolé entre deux trous : la brique « lines » sans `points`
+        // ne dessine qu'un segment de longueur nulle — donc rien de visible.
+        return;
+      }
+      var pts = seg.map(function (idx) { return xCentered(idx) + "," + yOf(DATA[idx][key]); }).join(" ");
+      out.push('<polyline points="' + pts + '" fill="none" stroke="' + color + '" stroke-width="2"' +
+        (dashed ? ' stroke-dasharray="5 4"' : '') + ' stroke-linejoin="round" stroke-linecap="round"/>');
+    });
+  }
+
+  draw("max", C.warn, true);
+  draw("avg", C.ok, false);
+
+  out.push('</svg>');
+  document.getElementById("chart").innerHTML = out.join("");
+})();
+</script>
+</body>
+</html>

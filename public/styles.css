@@ -840,6 +840,33 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   text-overflow: ellipsis;
 }
 
+/* Bouton de BASCULE de la vue du graphique « Latence » (C ⇄ B), dans l'en-tête
+   de la carte : petit, discret, jamais un bouton muet (libellé + aria-label). */
+.chart-toggle {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 9px;
+  border: 1px solid var(--switchy-line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--switchy-text-muted);
+  font: inherit;
+  font-size: 9.5px;
+  line-height: 1.5;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.chart-toggle:hover {
+  color: var(--switchy-text);
+  border-color: var(--switchy-accent);
+}
+.chart-toggle:focus-visible {
+  outline: 2px solid var(--switchy-accent);
+  outline-offset: 1px;
+  color: var(--switchy-text);
+}
+
 .chart-card .chart-body {
   padding: 4px 7px 2px;
   /* Colonne flex : la place laissée par la rangée descend jusqu'à l'hôte du

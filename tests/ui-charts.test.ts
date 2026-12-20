@@ -76,12 +76,19 @@ describe("Graphiques — la brique fait tout le tracé", () => {
     for (const [ctor, unit, block, series] of [
       ["barsStacked", "appels", "calls", "callSeries"],
       ["stackedArea", "tokens", "tokens", "tokenSeries"],
-      ["lines", "ms", "latency", "latencySeries"],
       ["hbars", "appels", "byKey", "keyLegend"],
     ] as const) {
       expect(body, ctor).toContain(`paintChart(parts.${block}, "${ctor}", ${series}, {`);
       expect(body, unit).toContain(`unit: "${unit}"`);
     }
+    // Le graphique « Latence » a DEUX vues (bascule C ⇄ B) : il passe par
+    // `paintLatency`, qui appelle la brique avec `barsGrouped` (défaut) ou
+    // `lines` (points + deux axes) — jamais un tracé maison.
+    expect(body).toContain("paintLatency(parts.latency, latencySeries, latencyLabels)");
+    const latency = bodyOf("paintLatency");
+    expect(latency).toContain('paintChart(block, "barsGrouped", series, {');
+    expect(latency).toContain('paintChart(block, "lines", series, {');
+    expect(latency).toContain('unit: "ms"');
     // Un bloc par graphe, dans l'ordre de la rangée 1.
     expect(bodyOf("buildChartsRow")).toContain('h("div", { class: "dash-row dash-row--trends" })');
     expect(bodyOf("buildChartsRow")).toContain(
@@ -175,15 +182,19 @@ describe("Graphiques — état vide, légende et unités", () => {
 
   it("la légende est celle de la brique : `legend: true` sur les quatre graphes", () => {
     // Une SEULE déclaration d'options, partagée : impossible d'en oublier un.
-    expect(bodyOf("paintCharts")).toContain(
-      "const chartOptions = { fontSizePx: 11, legend: true, tooltip: true }",
-    );
-    const spreads = bodyOf("paintCharts").match(/\.\.\.chartOptions,/g) ?? [];
-    expect(spreads).toHaveLength(4);
-    // Chaque spec de la rangée porte bien les options communes (ordre 1→4).
-    for (const ctor of ["barsStacked", "stackedArea", "lines", "hbars"]) {
+    expect(js).toContain("const chartOptions = { fontSizePx: 11, legend: true, tooltip: true }");
+    // 3 graphes dans `paintCharts` + les 2 vues du graphe « Latence ».
+    const spreads = (bodyOf("paintCharts").match(/\.\.\.chartOptions,/g) ?? []).length;
+    expect(spreads).toBe(3);
+    expect((bodyOf("paintLatency").match(/\.\.\.chartOptions,/g) ?? []).length).toBe(2);
+    // Chaque spec de la rangée porte bien les options communes (ordre 1→3).
+    for (const ctor of ["barsStacked", "stackedArea", "hbars"]) {
       const call = new RegExp(`paintChart\\(parts\\.\\w+, "${ctor}", \\w+, \\{\\s*\\.\\.\\.chartOptions,`);
       expect(bodyOf("paintCharts")).toMatch(call);
+    }
+    for (const ctor of ["barsGrouped", "lines"]) {
+      const call = new RegExp(`paintChart\\(block, "${ctor}", series, \\{\\s*\\.\\.\\.chartOptions,`);
+      expect(bodyOf("paintLatency")).toMatch(call);
     }
     // Le CSS de la brique (servi par `<link>`) porte la légende et l'infobulle :
     // elles vivent en HTML dans le conteneur, JAMAIS dans le `<svg>`.
@@ -343,5 +354,199 @@ describe("Graphiques — rafraîchissement sans clignotement", () => {
     // Le recalcul suit les changements de place de la carte et du tableau.
     expect(bodyOf("observeCharts")).toContain("observeBox(dashHosts.recent)");
     expect(bodyOf("paintRecent")).toContain("scheduleFit()");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+describe("Graphique « Latence » — deux vues (C par défaut) + bouton bascule", () => {
+  /** Source d'une fonction déclarée par `function nom(...) { … }`. */
+  function fnSrc(name: string): string {
+    const start = js.indexOf(`function ${name}(`);
+    expect(start, `fonction ${name}`).toBeGreaterThan(-1);
+    const open = js.indexOf("{", start);
+    return js.slice(start, open + bodyOf(name).length);
+  }
+  /** Le bloc `LATENCY_CAPS = [...]` tel qu'écrit dans app.js. */
+  function capsSrc(): string {
+    const m = /const LATENCY_CAPS = (\[[^\]]*\]);/.exec(js);
+    expect(m, "LATENCY_CAPS").not.toBeNull();
+    return m![1];
+  }
+  /** Le bloc `LATENCY_MODE_KEY = "…";` tel qu'écrit dans app.js. */
+  function keySrc(): string {
+    const m = /const LATENCY_MODE_KEY = ("[^"]*");/.exec(js);
+    expect(m, "LATENCY_MODE_KEY").not.toBeNull();
+    return `const LATENCY_MODE_KEY = ${m![1]};`;
+  }
+
+  it("la vue par défaut est la variante C (barres groupées par heure)", () => {
+    // `latencyMode()` ne renvoie « points » que sur la valeur stockée exacte :
+    // tout le reste (stockage vide, valeur inconnue, stockage indisponible) ⇒
+    // « bars » (variante C), la plus lisible pour des heures éparses.
+    const api = new Function(
+      "window",
+      `${keySrc()}\n${fnSrc("latencyMode")}\n${fnSrc("saveLatencyMode")}\nreturn { latencyMode, saveLatencyMode };`,
+    )({ localStorage: { getItem: () => null, setItem: () => {} } });
+    expect(api.latencyMode()).toBe("bars");
+    // Le branchement par défaut de `paintLatency` est bien `barsGrouped`.
+    const latency = bodyOf("paintLatency");
+    expect(latency).toContain('if (latencyMode() === "points")');
+    expect(latency).toContain('paintChart(block, "lines", series, {');
+    expect(latency).toContain('paintChart(block, "barsGrouped", series, {');
+    expect(latency.indexOf('"lines"')).toBeLessThan(latency.indexOf('"barsGrouped"'));
+  });
+
+  it("le choix est mémorisé dans `switchy.latency.chartMode` et relu au démarrage", () => {
+    const store = new Map<string, string>();
+    const win = {
+      localStorage: {
+        getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+        setItem: (k: string, v: string) => void store.set(k, v),
+      },
+    };
+    const api = new Function(
+      "window",
+      `${keySrc()}\n${fnSrc("latencyMode")}\n${fnSrc("saveLatencyMode")}\nreturn { latencyMode, saveLatencyMode };`,
+    )(win);
+    expect(store.size).toBe(0);
+    api.saveLatencyMode("points");
+    expect(store.get("switchy.latency.chartMode")).toBe("points");
+    expect(api.latencyMode()).toBe("points");
+    api.saveLatencyMode("bars");
+    expect(store.get("switchy.latency.chartMode")).toBe("bars");
+    // Valeur inconnue / corrompue ⇒ défaut ; valeur écrite inconnue ⇒ « bars ».
+    store.set("switchy.latency.chartMode", "camembert");
+    expect(api.latencyMode()).toBe("bars");
+    api.saveLatencyMode("camembert");
+    expect(store.get("switchy.latency.chartMode")).toBe("bars");
+    // Stockage indisponible (mode privé strict) : aucune exception, défaut.
+    const broken = new Function(
+      "window",
+      `${keySrc()}\n${fnSrc("latencyMode")}\n${fnSrc("saveLatencyMode")}\nreturn { latencyMode, saveLatencyMode };`,
+    )({
+      localStorage: {
+        getItem: () => {
+          throw new Error("refusé");
+        },
+        setItem: () => {
+          throw new Error("refusé");
+        },
+      },
+    });
+    expect(broken.latencyMode()).toBe("bars");
+    expect(() => broken.saveLatencyMode("points")).not.toThrow();
+  });
+
+  it("le bouton bascule est un vrai <button type=button> dans l'en-tête de la carte", () => {
+    const btn = bodyOf("latencyToggleButton");
+    expect(btn).toContain('h("button", {');
+    expect(btn).toContain('attrs: { type: "button" }');
+    expect(btn).toContain('class: "chart-toggle"');
+    expect(btn).toContain('on: { click: () => toggleLatencyView(chartsRow && chartsRow.latency) }');
+    // Posé dans l'en-tête de LA CARTE « Latence », et sur elle seule.
+    const row = bodyOf("buildChartsRow");
+    expect(row).toContain('const latencyBlock = chartBlock("Latence", latencyToggleButton())');
+    expect(row).toContain("latencyBlock.toggle = latencyBlock.block.querySelector(\".chart-toggle\")");
+    expect((row.match(/latencyToggleButton\(\)/g) ?? []).length).toBe(1);
+    const block = bodyOf("chartBlock");
+    expect(block).toContain("if (extra) head.append(extra)");
+    // Libellés courts + aria/title explicites (jamais un bouton muet).
+    expect(js).toContain('short: "Barres"');
+    expect(js).toContain('short: "Points"');
+    expect(js).toContain("Vue : barres par heure — cliquer pour afficher les points et deux axes");
+    expect(js).toContain("Vue : points et deux axes — cliquer pour afficher les barres par heure");
+    const sync = bodyOf("syncLatencyToggle");
+    expect(sync).toContain("btn.textContent = meta.short");
+    expect(sync).toContain('btn.setAttribute("aria-label", meta.aria)');
+    expect(sync).toContain('btn.setAttribute("title", meta.aria)');
+    expect(sync).toContain('btn.setAttribute("data-mode", mode)');
+    // Le bouton est mis à jour à CHAQUE rendu du graphique.
+    expect(bodyOf("paintLatency")).toContain("syncLatencyToggle(block)");
+    // Il a un style (petit bouton discret de l'en-tête, focus visible).
+    expect(declarationsFor(".chart-toggle")).toMatch(/cursor:\s*pointer/);
+    expect(declarationsFor(".chart-toggle:focus-visible")).toMatch(/outline:/);
+  });
+
+  it("le clic redessine CETTE carte seulement — sans rechargement ni appel API", () => {
+    const body = bodyOf("toggleLatencyView");
+    // Bascule + mémorisation.
+    expect(body).toContain('saveLatencyMode(latencyMode() === "bars" ? "points" : "bars")');
+    // Re-rendu depuis la DERNIÈRE série reçue (aucune requête).
+    expect(body).toContain("paintLatency(block, block.seriesData, Array.isArray(block.labels) ? block.labels : [])");
+    expect(body).toContain("scheduleFit()");
+    // Interdits : ni rechargement, ni nouvel appel réseau, ni autre graphique.
+    for (const forbidden of [
+      "fetch(",
+      "loadDashboard",
+      "renderDashboard",
+      "paintCharts",
+      "location",
+      "reload",
+      "paintChart(parts.",
+    ]) {
+      expect(body, forbidden).not.toContain(forbidden);
+    }
+    // `paintLatency` mémorise les étiquettes : sans elles, le re-rendu au clic
+    // perdrait l'axe X.
+    expect(bodyOf("paintLatency")).toContain("block.labels = labels");
+  });
+
+  it("changer de TYPE recrée l'instance de la brique ; à type égal, `update()` suffit", () => {
+    const body = bodyOf("paintChart");
+    expect(body).toContain("if (block.handle && block.type !== type) {");
+    expect(body).toContain("block.handle.destroy();");
+    expect(body).toContain("if (!block.handle) block.handle = charts[type](block.host, spec)");
+    expect(body).toContain("else block.handle.update(spec)");
+    // L'ancien handle est détruit AVANT d'en créer un autre (jamais d'update
+    // d'un handle `lines` avec un spec `barsGrouped`).
+    expect(body.indexOf("block.handle.destroy();")).toBeLessThan(
+      body.indexOf("block.handle = charts[type](block.host, spec)"),
+    );
+  });
+
+  it("variante C : `barsGrouped`, plafond d'échelle dérivé des données", () => {
+    const latency = bodyOf("paintLatency");
+    expect(latency).toContain("ticks: LATENCY_TICKS");
+    expect(latency).toContain("yCap: latencyCap(series)");
+    // Paliers lisibles 6 / 12 / 30 / 60 s : 60 s / 6 graduations = 10 s.
+    expect(capsSrc()).toContain("60000");
+    expect(capsSrc()).toContain("6000");
+    expect(bodyOf("latencyCap")).toContain("for (const cap of LATENCY_CAPS) if (max <= cap) return cap");
+    // Règle : plus grand maximum FINI → premier palier ≥ lui ; au-delà, 60 s.
+    const latencyCap = new Function(
+      `const LATENCY_CAPS = ${capsSrc()};${fnSrc("latencyCap")};return latencyCap;`,
+    )() as (series: Array<{ values: unknown[] }>) => number;
+    expect(latencyCap([{ values: [null, null] }])).toBe(6000);
+    expect(latencyCap([{ values: [4200, null] }])).toBe(6000);
+    expect(latencyCap([{ values: [6000] }])).toBe(6000);
+    expect(latencyCap([{ values: [6100, 400000] }])).toBe(60000);
+    expect(latencyCap([{ values: [7000] }])).toBe(12000);
+    expect(latencyCap([{ values: [30000] }])).toBe(30000);
+    expect(latencyCap([{ values: [30001] }])).toBe(60000);
+    // Un trou n'est jamais compté comme 0 ni comme une valeur, et une valeur
+    // non finie est ignorée.
+    expect(latencyCap([{ values: [null, 30000] }])).toBe(30000);
+    expect(latencyCap([{ values: [Number.NaN, Infinity, 5000] }])).toBe(6000);
+    expect(latencyCap([])).toBe(6000);
+  });
+
+  it("variante B : `lines` avec marqueurs ET deux axes (moyenne / maximum)", () => {
+    const latency = bodyOf("paintLatency");
+    expect(latency).toContain("points: true");
+    expect(latency).toContain('axes: { left: "moyenne · ms", right: "maximum · ms" }');
+    // La série « maximum » reste en pointillé (comme dans le mockup B).
+    expect(bodyOf("paintCharts")).toContain('name: "maximum", tone: "warn", dashed: true');
+    expect(latency).toContain("dashed: Boolean(entry.dashed)");
+  });
+
+  it("`null` reste un trou dans les DEUX vues (jamais un zéro)", () => {
+    const latency = bodyOf("paintLatency");
+    expect(latency).not.toContain("|| 0");
+    expect(latency).not.toMatch(/Number\([^)]*\)\s*\|\|/);
+    const charts = bodyOf("paintCharts");
+    expect(charts).toContain("bucket ? seriesValue(bucket.avgMs) : null");
+    expect(charts).toContain("bucket ? seriesValue(bucket.maxMs) : null");
+    // Les valeurs traversent TELLES QUELLES dans les deux vues.
+    expect(latency).toContain("values: entry.values");
   });
 });

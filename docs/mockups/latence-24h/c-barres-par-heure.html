@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup C — Latence 24 h · barres par heure</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --card: #131826;
+    --border: #26304a;
+    --text: #e6eaf2;
+    --muted: #93a0b8;
+    --ok: #34d399;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 28px 24px 40px;
+    display: flex;
+    justify-content: center;
+  }
+  .wrap { width: 920px; max-width: 100%; }
+  .kicker {
+    font-size: 12px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 10px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px 14px;
+  }
+  .head { margin-bottom: 6px; }
+  .head h1 { font-size: 13px; letter-spacing: .1em; font-weight: 700; margin: 0; }
+  .head .sub { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+  .chart { width: 100%; margin-top: 4px; }
+  .chart svg { display: block; width: 100%; height: auto; font-family: inherit; }
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 4px 16px;
+    margin: 8px 0 0; padding: 0; list-style: none;
+    font-size: 12px; color: var(--muted);
+  }
+  .legend li { display: inline-flex; align-items: center; gap: 6px; }
+  .legend .swatch { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+  .legend .swatch--gap { background: rgba(255,255,255,.07); border: 1px dashed #3a4662; }
+  .note { font-size: 11px; color: var(--muted); margin: 10px 0 0; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="kicker">Mockup · variante C</p>
+  <section class="card">
+    <div class="head">
+      <h1>LATENCE · 24 H</h1>
+      <p class="sub">Une barre par heure · moyenne (vert) et maximum (jaune) côte à côte · heure sans appel = aucune barre</p>
+    </div>
+    <div class="chart" id="chart"></div>
+    <ul class="legend">
+      <li><span class="swatch" style="color: var(--ok)"></span>moyenne (ms)</li>
+      <li><span class="swatch" style="color: var(--warn)"></span>maximum (ms)</li>
+      <li><span class="swatch swatch--gap"></span>heure sans appel (rien — pas une barre de 0)</li>
+    </ul>
+    <p class="note">
+      <strong>Échelle : linéaire plafonnée à 60 s.</strong> Le seul appel à 400 s (heure 07h) dépasse le haut du graphique :
+      sa barre est coupée et marquée « 400 s ». L'échelle logarithmique a été écartée : elle rendrait la moyenne de 2 s
+      et celle de 31 s visuellement presque identiques, alors que la tendance de la moyenne est justement ce qu'on veut lire.
+    </p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ── Les mêmes données que les variantes A et B ──
+  var DATA = [
+    { h: "08h", avg: 4200,   max: 6100 },
+    { h: "09h", avg: 5600,   max: 9200 },
+    { h: "10h", avg: 3900,   max: 5400 },
+    { h: "11h", avg: null,   max: null },
+    { h: "12h", avg: null,   max: null },
+    { h: "13h", avg: null,   max: null },
+    { h: "14h", avg: 8400,   max: 14200 },
+    { h: "15h", avg: 11200,  max: 21500 },
+    { h: "16h", avg: 24800,  max: 41600 },
+    { h: "17h", avg: 31500,  max: 52800 },
+    { h: "18h", avg: null,   max: null },
+    { h: "19h", avg: null,   max: null },
+    { h: "20h", avg: null,   max: null },
+    { h: "21h", avg: 6900,   max: 11800 },
+    { h: "22h", avg: 5100,   max: 8700 },
+    { h: "23h", avg: null,   max: null },
+    { h: "00h", avg: null,   max: null },
+    { h: "01h", avg: 2300,   max: 3400 },
+    { h: "02h", avg: null,   max: null },
+    { h: "03h", avg: null,   max: null },
+    { h: "04h", avg: null,   max: null },
+    { h: "05h", avg: null,   max: null },
+    { h: "06h", avg: null,   max: null },
+    { h: "07h", avg: 6100,   max: 400000 }
+  ];
+
+  var N = DATA.length;
+  var W = 880, H = 320;
+  var M = { t: 40, r: 20, b: 40, l: 70 };   // marge haute : accueille l'étiquette du pic coupé
+  var plotW = W - M.l - M.r;
+  var plotH = H - M.t - M.b;
+  var Y_MAX = 60000, Y_STEP = 10000;        // échelle linéaire plafonnée à 60 s
+  var BAR_W = 9, BAR_GAP = 2;
+
+  var C = {
+    ok: "#34d399",
+    warn: "#fbbf24",
+    grid: "rgba(255,255,255,.07)",
+    axis: "#26304a",
+    muted: "#93a0b8",
+    text: "#e6eaf2",
+    gapFill: "rgba(255,255,255,.035)"
+  };
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function xCentered(i) { return M.l + (plotW * (i + 0.5)) / N; }
+  function baseY() { return M.t + plotH; }
+  function yOf(v) { return baseY() - (plotH * Math.min(v, Y_MAX)) / Y_MAX; }
+  function sec(ms) { return (ms / 1000) + " s"; }
+
+  var out = [];
+  out.push('<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Latence moyenne et maximum en barres par heure sur 24 heures">');
+
+  // Zones de trou
+  for (var i = 0; i < N; ) {
+    if (DATA[i].avg !== null) { i++; continue; }
+    var start = i;
+    while (i < N && DATA[i].avg === null) i++;
+    var x0 = M.l + (plotW * start) / N;
+    var x1 = M.l + (plotW * i) / N;
+    out.push('<rect x="' + x0 + '" y="' + M.t + '" width="' + (x1 - x0) + '" height="' + plotH + '" fill="' + C.gapFill + '"/>');
+  }
+
+  // Grille + axe Y
+  for (var v = 0; v <= Y_MAX; v += Y_STEP) {
+    var y = yOf(v);
+    out.push('<line x1="' + M.l + '" y1="' + y + '" x2="' + (M.l + plotW) + '" y2="' + y + '" stroke="' + (v === 0 ? C.axis : C.grid) + '" stroke-width="1"/>');
+    out.push('<text x="' + (M.l - 10) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="' + C.muted + '">' + sec(v) + '</text>');
+  }
+  out.push('<text x="' + (M.l - 10) + '" y="' + (M.t - 14) + '" text-anchor="end" font-size="10" fill="' + C.muted + '">ms</text>');
+
+  // Axe X
+  DATA.forEach(function (d, idx) {
+    if (idx % 2 !== 0) return;
+    out.push('<text x="' + xCentered(idx) + '" y="' + (baseY() + 18) + '" text-anchor="middle" font-size="11" fill="' + C.muted + '">' + esc(d.h) + '</text>');
+  });
+
+  // Barres
+  var clipped = null;
+  DATA.forEach(function (d, idx) {
+    if (d.avg === null) return;              // heure sans appel : AUCUNE barre
+    var cx = xCentered(idx);
+    var slots = [
+      { v: d.avg, x: cx - BAR_GAP / 2 - BAR_W, color: C.ok },
+      { v: d.max, x: cx + BAR_GAP / 2, color: C.warn }
+    ];
+    slots.forEach(function (s) {
+      if (s.v === null) return;
+      var top = yOf(s.v);
+      var cut = s.v > Y_MAX;
+      if (!cut) {
+        out.push('<rect x="' + s.x + '" y="' + top + '" width="' + BAR_W + '" height="' + (baseY() - top) + '" rx="1.5" fill="' + s.color + '" fill-opacity=".85"/>');
+      } else {
+        // Barre coupée : sommet en dents de scie + étiquette de valeur réelle
+        var cutTop = M.t + 16;
+        var p = [
+          (s.x) + "," + baseY(),
+          (s.x) + "," + (cutTop + 6),
+          (s.x + BAR_W * 0.25) + "," + (cutTop + 10),
+          (s.x + BAR_W * 0.5) + "," + (cutTop),
+          (s.x + BAR_W * 0.75) + "," + (cutTop + 10),
+          (s.x + BAR_W) + "," + (cutTop + 6),
+          (s.x + BAR_W) + "," + baseY()
+        ].join(" ");
+        out.push('<polygon points="' + p + '" fill="' + s.color + '" fill-opacity=".85"/>');
+        clipped = { v: s.v, x: s.x + BAR_W / 2, y: cutTop };
+      }
+    });
+  });
+
+  if (clipped) {
+    out.push('<text x="' + clipped.x + '" y="' + (clipped.y - 4) + '" text-anchor="middle" font-size="10" font-weight="700" fill="' + C.warn + '">' + sec(clipped.v) + ' ↑</text>');
+  }
+
+  out.push('</svg>');
+  document.getElementById("chart").innerHTML = out.join("");
+})();
+</script>
+</body>
+</html>

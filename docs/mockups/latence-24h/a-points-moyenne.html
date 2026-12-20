@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup A — Latence 24 h · points + moyenne seule</title>
+<style>
+  /* Mockup autonome : aucune brique chargée, aucune ressource externe.
+     Couleurs = repli des jetons holaf utilisés par le dashboard Switchy. */
+  :root {
+    --bg: #0b0e14;
+    --card: #131826;
+    --border: #26304a;
+    --text: #e6eaf2;
+    --muted: #93a0b8;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --accent: #5aa9ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 28px 24px 40px;
+    display: flex;
+    justify-content: center;
+  }
+  .wrap { width: 920px; max-width: 100%; }
+  .kicker {
+    font-size: 12px;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 10px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px 14px;
+  }
+  .head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 6px;
+  }
+  .head h1 {
+    font-size: 13px;
+    letter-spacing: .1em;
+    font-weight: 700;
+    margin: 0;
+  }
+  .head .sub { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
+  .badge {
+    flex: 0 0 auto;
+    text-align: right;
+    border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
+    border-radius: 8px;
+    padding: 6px 10px;
+    line-height: 1.25;
+  }
+  .badge .k { display: block; font-size: 10px; letter-spacing: .06em; color: var(--muted); text-transform: uppercase; }
+  .badge .v { display: block; font-size: 20px; font-weight: 700; color: var(--warn); }
+  .badge .n { display: block; font-size: 10px; color: var(--muted); }
+  .chart { width: 100%; margin-top: 4px; }
+  .chart svg { display: block; width: 100%; height: auto; font-family: inherit; }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .legend li { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+  .swatch--dot { border-radius: 50%; }
+  .swatch--gap { background: rgba(255,255,255,.07); border: 1px dashed #3a4662; border-radius: 2px; }
+  .note { font-size: 11px; color: var(--muted); margin: 10px 0 0; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="kicker">Mockup · variante A</p>
+  <section class="card">
+    <div class="head">
+      <div>
+        <h1>LATENCE · 24 H</h1>
+        <p class="sub">Points reliés · série « moyenne » seule (le maximum sort du tracé)</p>
+      </div>
+      <div class="badge" id="badge"></div>
+    </div>
+    <div class="chart" id="chart"></div>
+    <ul class="legend">
+      <li><span class="swatch swatch--dot" style="color: var(--ok)"></span>moyenne des tentatives réussies (ms)</li>
+      <li><span class="swatch swatch--gap"></span>heure sans appel (trou — aucun trait tiré)</li>
+    </ul>
+    <p class="note">
+      Un trou coupe la ligne : aucun segment ne relie deux heures actives de part et d'autre d'une heure sans appel.
+      L'échelle Y est celle des <strong>moyennes</strong> (0 → 40 s) ; le maximum est affiché en chiffre à droite.
+    </p>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  // ── Données communes aux 3 variantes (24 seaux d'1 h, clairsemés) ──
+  // null = aucune tentative réussie dans l'heure (règle : null ≠ 0)
+  var DATA = [
+    { h: "08h", avg: 4200,   max: 6100 },
+    { h: "09h", avg: 5600,   max: 9200 },
+    { h: "10h", avg: 3900,   max: 5400 },
+    { h: "11h", avg: null,   max: null },
+    { h: "12h", avg: null,   max: null },
+    { h: "13h", avg: null,   max: null },
+    { h: "14h", avg: 8400,   max: 14200 },
+    { h: "15h", avg: 11200,  max: 21500 },
+    { h: "16h", avg: 24800,  max: 41600 },
+    { h: "17h", avg: 31500,  max: 52800 },
+    { h: "18h", avg: null,   max: null },
+    { h: "19h", avg: null,   max: null },
+    { h: "20h", avg: null,   max: null },
+    { h: "21h", avg: 6900,   max: 11800 },
+    { h: "22h", avg: 5100,   max: 8700 },
+    { h: "23h", avg: null,   max: null },
+    { h: "00h", avg: null,   max: null },
+    { h: "01h", avg: 2300,   max: 3400 },
+    { h: "02h", avg: null,   max: null },
+    { h: "03h", avg: null,   max: null },
+    { h: "04h", avg: null,   max: null },
+    { h: "05h", avg: null,   max: null },
+    { h: "06h", avg: null,   max: null },
+    { h: "07h", avg: 6100,   max: 400000 }
+  ];
+
+  var N = DATA.length;
+  var W = 880, H = 300;
+  var M = { t: 18, r: 20, b: 40, l: 70 };
+  var plotW = W - M.l - M.r;
+  var plotH = H - M.t - M.b;
+  var Y_MAX = 40000;             // échelle des moyennes : 0 → 40 s
+  var Y_STEP = 10000;
+
+  var C = {
+    ok: "#34d399",
+    warn: "#fbbf24",
+    grid: "rgba(255,255,255,.07)",
+    axis: "#26304a",
+    muted: "#93a0b8",
+    text: "#e6eaf2",
+    card: "#131826",
+    gapFill: "rgba(255,255,255,.035)"
+  };
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function xCentered(i) { return M.l + (plotW * (i + 0.5)) / N; }
+  function yOf(v) { return M.t + plotH - (plotH * Math.min(v, Y_MAX)) / Y_MAX; }
+  function sec(ms) {
+    if (ms >= 1000) return (ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1) + " s";
+    return ms + " ms";
+  }
+
+  // ── Bandeau « Max » (le maximum sort du tracé) ──
+  var maxEntry = DATA.reduce(function (best, d) {
+    return d.max !== null && (best === null || d.max > best.max) ? d : best;
+  }, null);
+  document.getElementById("badge").innerHTML =
+    '<span class="k">Max · ' + esc(maxEntry.h) + '</span>' +
+    '<span class="v">' + esc(sec(maxEntry.max)) + '</span>' +
+    '<span class="n">6 min 40 s — hors échelle</span>';
+
+  // ── SVG ──
+  var out = [];
+  out.push('<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Latence moyenne par heure sur 24 heures">');
+
+  // Zones de trou (heures sans appel)
+  for (var i = 0; i < N; ) {
+    if (DATA[i].avg !== null) { i++; continue; }
+    var start = i;
+    while (i < N && DATA[i].avg === null) i++;
+    var x0 = M.l + (plotW * start) / N;
+    var x1 = M.l + (plotW * i) / N;
+    out.push('<rect x="' + x0 + '" y="' + M.t + '" width="' + (x1 - x0) + '" height="' + plotH + '" fill="' + C.gapFill + '"/>');
+  }
+
+  // Grille + axe Y
+  for (var v = 0; v <= Y_MAX; v += Y_STEP) {
+    var y = yOf(v);
+    out.push('<line x1="' + M.l + '" y1="' + y + '" x2="' + (M.l + plotW) + '" y2="' + y + '" stroke="' + (v === 0 ? C.axis : C.grid) + '" stroke-width="1"/>');
+    out.push('<text x="' + (M.l - 10) + '" y="' + (y + 4) + '" text-anchor="end" font-size="11" fill="' + C.muted + '">' + sec(v) + '</text>');
+  }
+  out.push('<text x="' + (M.l - 10) + '" y="' + (M.t - 6) + '" text-anchor="end" font-size="10" fill="' + C.muted + '">ms</text>');
+
+  // Axe X : libellés d'heure (tous les 2 pour rester lisible)
+  DATA.forEach(function (d, idx) {
+    if (idx % 2 !== 0) return;
+    out.push('<text x="' + xCentered(idx) + '" y="' + (M.t + plotH + 18) + '" text-anchor="middle" font-size="11" fill="' + C.muted + '">' + esc(d.h) + '</text>');
+  });
+
+  // Segments : la ligne se coupe à chaque null
+  var segs = [], cur = [];
+  DATA.forEach(function (d, idx) {
+    if (d.avg === null) { if (cur.length) segs.push(cur); cur = []; }
+    else cur.push(idx);
+  });
+  if (cur.length) segs.push(cur);
+
+  segs.forEach(function (seg) {
+    if (seg.length > 1) {
+      var pts = seg.map(function (idx) { return xCentered(idx) + "," + yOf(DATA[idx].avg); }).join(" ");
+      out.push('<polyline points="' + pts + '" fill="none" stroke="' + C.ok + '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>');
+    }
+  });
+  segs.forEach(function (seg) {
+    seg.forEach(function (idx) {
+      out.push('<circle cx="' + xCentered(idx) + '" cy="' + yOf(DATA[idx].avg) + '" r="3.5" fill="' + C.ok + '" stroke="' + C.card + '" stroke-width="1.5"/>');
+    });
+  });
+
+  out.push('</svg>');
+
+  document.getElementById("chart").innerHTML = out.join("");
+})();
+</script>
+</body>
+</html>
