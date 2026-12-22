@@ -2178,7 +2178,10 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         // La valeur enregistrée = l'IDENTIFIANT du modèle (le champ n'affiche
         // que le libellé lisible quand un modèle est sélectionné).
         model: picker ? picker.getValue() : "",
-        reasoning: reasoningSel ? reasoningSel.value : "off",
+        // Sélecteur DÉSACTIVÉ (aucun modèle choisi) ⇒ rien n'est envoyé : un
+        // niveau de réflexion n'a de sens que pour un modèle donné.
+        reasoning:
+          reasoningSel && !reasoningSel.disabled ? reasoningSel.value : "off",
         // Absent = ACTIVÉE (rétro-compatible) ; la case est la seule vérité ici.
         enabled: enabledBox ? enabledBox.checked : true,
       };
@@ -2271,6 +2274,19 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         reasoningSel.dataset.touched = "1";
       });
 
+      /**
+       * Le niveau de réflexion dépend du MODÈLE choisi : sans modèle, le
+       * sélecteur est DÉSACTIVÉ (on ne règle pas la réflexion d'un modèle
+       * qu'on n'a pas encore choisi). `readRow` renvoie alors « off ».
+       */
+      function setReasoningEnabled(enabled) {
+        reasoningSel.disabled = !enabled;
+        reasoningSel.title = enabled ? "" : "Choisissez d'abord un modèle";
+        if (enabled) reasoningSel.removeAttribute("aria-disabled");
+        else reasoningSel.setAttribute("aria-disabled", "true");
+      }
+      setReasoningEnabled(Boolean(step.model));
+
       const hint = h("p", { class: "step-hint muted", attrs: { hidden: "hidden" } });
 
       /**
@@ -2283,9 +2299,10 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         const providerId = providerSel.value;
         const modelId = model.getValue();
         hint.hidden = true;
+        setReasoningEnabled(Boolean(modelId));
         if (!providerId || !modelId) {
           // Aucun modèle choisi : liste standard (comportement d'avant), aucune
-          // détection à afficher.
+          // détection à afficher — et sélecteur désactivé (voir ci-dessus).
           applyStandardReasoning(reasoningSel);
           return;
         }
@@ -2339,7 +2356,9 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
       }
 
       li.append(providerSel, model.root, reasoningSel, tools.wrap, hint);
-      if (step.model) void detect(false);
+      // Toujours appelé : sans modèle, `detect` se contente de mettre la liste
+      // standard et de désactiver le sélecteur de réflexion (aucun réseau).
+      void detect(false);
       return li;
     }
 

@@ -2127,18 +2127,22 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
 .step-editor-row {
   display: grid;
-  /* 1re ligne : on/off · poignée · libellé · FOURNISSEUR · outils
+  /* 1re ligne : on/off · poignée · libellé · FOURNISSEUR (2 colonnes) · outils
      2e ligne  : le SÉLECTEUR DE MODÈLE (combobox + son panneau de détail ont
                  besoin de place ; une colonne étroite les rendrait
                  inutilisables) puis le NIVEAU DE RÉFLEXION, qui dépend du
                  modèle choisi — jamais à côté du fournisseur (on pouvait le
                  choisir avant le modèle, et d'un modèle à l'autre ça change).
-     3e ligne  : l'indice de réflexion. */
+     3e ligne  : l'indice de réflexion.
+     ⚠️ CHAQUE ligne de `grid-template-areas` doit compter EXACTEMENT autant
+     de cellules que `grid-template-columns` de colonnes : sinon la déclaration
+     entière est ignorée, les enfants retombent en placement automatique et
+     plusieurs contrôles se superposent dans la même cellule. */
   grid-template-columns:
-    auto auto minmax(62px, auto) minmax(150px, 1.1fr) minmax(110px, 0.6fr) auto;
+    auto auto minmax(62px, auto) minmax(150px, 1.1fr) minmax(120px, 0.75fr) auto;
   grid-template-areas:
-    "on grip role provider provider provider tools"
-    "model model model model reasoning reasoning"
+    "on grip role provider provider tools"
+    "model model model model reasoning ."
     "hint hint hint hint hint hint";
   gap: 8px;
   align-items: center;
@@ -2175,6 +2179,13 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 /* Un contrôle de grille ne dépasse jamais sa colonne (selects tronqués sinon). */
 .step-editor-row > * {
   min-width: 0;
+}
+
+/* Sélecteur de réflexion INACTIF : aucun modèle choisi ⇒ le niveau n'a pas de
+   sens (le niveau dépend du modèle) — visible mais désactivé. */
+.step-editor-row > select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 /* Champs de PREMIER NIVEAU seulement : le sélecteur de modèle porte ses propres

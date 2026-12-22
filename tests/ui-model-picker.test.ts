@@ -221,7 +221,7 @@ describe("feuille de style du sélecteur", () => {
     const css = (await request(env.app).get("/styles.css")).text;
     // Le sélecteur de modèle garde sa propre ligne, partagée avec le niveau de
     // réflexion (qui dépend du modèle choisi — cf. ui-reasoning-next-to-model).
-    expect(css).toContain('"model model model model reasoning reasoning"');
+    expect(css).toContain('"model model model model reasoning ."');
     expect(css).toContain(".step-editor-row > .model-picker");
   });
 });
