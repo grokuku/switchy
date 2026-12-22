@@ -561,6 +561,8 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     /** Fournisseur fraîchement dupliqué : sa carte est mise en évidence au
      * prochain rendu (puis la marque est levée). */
     duplicatedProviderId: null,
+    /** Même marque, côté services (nom de la copie fraîchement créée). */
+    duplicatedServiceName: null,
   };
 
   const PROVIDER_TYPES = [
@@ -1015,6 +1017,20 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
       .slice(0, 64 - suffix.length)
       .replace(/[._-]+$/, "");
     return `${base || "provider"}${suffix}`;
+  }
+
+  /**
+   * Nom suggéré pour une copie de SERVICE : `<source>-copie`, tronqué à 63 car.
+   * ⚠️ Pas de parenthèses ici (contrairement au libellé d'un fournisseur) : le
+   * nom d'un service n'accepte que lettres, chiffres, espace, . _ - — même
+   * règle que le serveur (`NAME_PATTERN`).
+   */
+  function suggestedCopyServiceName(sourceName) {
+    const suffix = "-copie";
+    const base = String(sourceName || "")
+      .slice(0, 63 - suffix.length)
+      .replace(/[ ._-]+$/, "");
+    return `${base || "service"}${suffix}`;
   }
 
   /**
@@ -1778,7 +1794,11 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
   function renderServiceCard(s) {
     // Un service désactivé reste VISIBLE (on doit pouvoir le réactiver) mais
     // atténué : l'écran ne laisse jamais croire qu'il sert des appels.
-    const card = h("article", { class: "card item-card" + (s.enabled ? "" : " is-disabled") });
+    const duplicate = s.name === state.duplicatedServiceName;
+    const card = h("article", {
+      class: "card item-card" + (s.enabled ? "" : " is-disabled") + (duplicate ? " is-duplicated" : ""),
+      attrs: { "data-service-name": s.name },
+    });
 
     const head = h("header", { class: "item-head" });
     const idBox = h("div", { class: "item-id" });
@@ -1794,6 +1814,17 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         iconOnly: true,
         attrs: { "data-focus-key": `service:${s.name}:edit` },
         on: { click: () => openServiceForm(s) },
+      }),
+    );
+    // Dupliquer : ouvre le formulaire PRÉ-REMPLI avec la définition complète de
+    // la source (nom suggéré « <source>-copie ») — l'enregistrement crée un
+    // NOUVEAU service (`POST /api/services/:name/duplicate`).
+    actions.append(
+      iconButton("copy", "Dupliquer", {
+        class: "btn btn--icon",
+        iconOnly: true,
+        attrs: { "data-focus-key": `service:${s.name}:duplicate` },
+        on: { click: () => duplicateService(s) },
       }),
     );
     actions.append(
@@ -2415,8 +2446,21 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     };
   }
 
-  function openServiceForm(service) {
-    const editing = !!service;
+  /**
+   * Formulaire d'un service — trois usages :
+   *   - `openServiceForm()` : création ;
+   *   - `openServiceForm(service)` : édition (nom figé : le nom EST l'identifiant
+   *     appelé par les clients) ;
+   *   - `openServiceForm(source, { duplicate: true })` : DUPLICATION — pré-rempli
+   *     avec la DÉFINITION COMPLÈTE de la source (nom suggéré `<source>-copie`,
+   *     étapes, capacités, priorité, rolling…), le nom reste MODIFIABLE, et
+   *     l'enregistrement crée un NOUVEAU service
+   *     (`POST /api/services/:name/duplicate`).
+   */
+  function openServiceForm(service, opts) {
+    const duplicate = !!(opts && opts.duplicate);
+    const editing = !!service && !duplicate;
+    const source = editing || duplicate ? service : null;
     if (state.providers.length === 0) {
       notify("Créez d'abord un fournisseur (onglet « Fournisseurs »).", "warning");
       return;
@@ -2429,16 +2473,16 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     const form = h("form", { class: "form-grid", attrs: { id: nextId("service-form") } });
     const formId = form.id;
 
-    const nameInput = inputText(editing ? service.name : "");
+    const nameInput = inputText(source ? (duplicate ? suggestedCopyServiceName(source.name) : source.name) : "");
     nameInput.setAttribute("placeholder", "ex. Deepseek-Fast");
     nameInput.required = true;
     if (editing) nameInput.disabled = true;
     form.append(field("nom du service", nameInput, "Le nom appelé par les clients (unique)"));
 
-    const descInput = h("textarea", { value: editing ? service.description || "" : "", attrs: { rows: "2" } });
+    const descInput = h("textarea", { value: source ? source.description || "" : "", attrs: { rows: "2" } });
     form.append(field("description", descInput));
 
-    const enabledBox = checkbox(editing ? service.enabled !== false : true, "Activé");
+    const enabledBox = checkbox(source ? source.enabled !== false : true, "Activé");
     form.append(enabledBox.wrap);
 
     // Étapes d'appel : UNE liste ordonnée (1re = principal, puis replis 1, 2…).
@@ -2460,9 +2504,9 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
      * peut les rafraîchir tant qu'elles n'ont pas été retouchées (elles
      * décrivaient l'ancien modèle) — voir `releaseForModelChange`.
      */
-    const prefill = createPrefillTracker({ editing });
+    const prefill = createPrefillTracker({ editing: !!source });
     const touched = prefill.touched;
-    const stepsEditor = buildStepsEditor(editing ? serviceToSteps(service) : [], {
+    const stepsEditor = buildStepsEditor(source ? serviceToSteps(source) : [], {
       onCapabilities,
       onModelChange,
     });
@@ -2471,10 +2515,10 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     // Capacités
     form.append(formSection("Capacités"));
     const caps = h("div", { class: "form-cols" });
-    const contextInput = inputNumber(editing ? service.contextWindow : 128000, 1, 100000000);
+    const contextInput = inputNumber(source ? source.contextWindow : 128000, 1, 100000000);
     contextInput.required = true;
     caps.append(field("taille de contexte", contextInput));
-    const maxOutInput = inputNumber(editing ? service.maxOutputTokens : 8192, 1, 10000000);
+    const maxOutInput = inputNumber(source ? source.maxOutputTokens : 8192, 1, 10000000);
     maxOutInput.required = true;
     caps.append(field("tokens de sortie max", maxOutInput));
     form.append(caps);
@@ -2489,7 +2533,7 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         { value: "true", label: "oui" },
         { value: "false", label: "non" },
       ],
-      editing && typeof service.vision === "boolean" ? String(service.vision) : "",
+      source && typeof source.vision === "boolean" ? String(source.vision) : "",
     );
     form.append(
       field(
@@ -2511,10 +2555,10 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     visionSel.addEventListener("change", () => {
       prefill.markTouched("vision");
     });
-    // Édition : les valeurs affichées sont « écrites par le système » (elles
-    // viennent de l'enregistrement), donc rafraîchissables tant que
-    // l'utilisateur ne les modifie pas lui-même.
-    if (editing) {
+    // Édition / duplication : les valeurs affichées sont « écrites par le
+    // système » (elles viennent de l'enregistrement), donc rafraîchissables
+    // tant que l'utilisateur ne les modifie pas lui-même.
+    if (source) {
       prefill.seed({
         context: contextInput.value,
         maxOut: maxOutInput.value,
@@ -2634,7 +2678,7 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
 
     // Priorité (intrinsèque au service — plus aucune réservation par classe).
     form.append(formSection("Priorité"));
-    const prioritaireBox = checkbox(editing ? service.prioritaire === true : false, "Prioritaire");
+    const prioritaireBox = checkbox(source ? source.prioritaire === true : false, "Prioritaire");
     form.append(prioritaireBox.wrap);
     form.append(
       h("p", {
@@ -2645,7 +2689,7 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
 
     // Mode « rolling » : répartition de la charge entre les étapes.
     form.append(formSection("Charge"));
-    const rollingBox = checkbox(editing ? service.rolling === true : false, "Rolling");
+    const rollingBox = checkbox(source ? source.rolling === true : false, "Rolling");
     form.append(rollingBox.wrap);
     form.append(
       h("p", {
@@ -2656,7 +2700,11 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
 
     openForm({
       modalId: "service-form",
-      title: editing ? `Service — ${service.name}` : "Nouveau service",
+      title: editing
+        ? `Service — ${service.name}`
+        : duplicate
+          ? `Dupliquer « ${service.name} »`
+          : "Nouveau service",
       form,
       save: async () => {
         // Liste ordonnée → forme du catalogue (une seule conversion, partagée).
@@ -2686,6 +2734,27 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
           rolling: rollingBox.input.checked,
           enabled: enabledBox.input.checked,
         };
+        if (duplicate) {
+          // DUPLICATION : le serveur recopie la définition de la source (nom
+          // libre + surcharges saisies ici). La copie est un service DISTINCT.
+          const overrides = { ...body, name: nameInput.value.trim() };
+          const data = await apiRequest(
+            `/api/services/${encodeURIComponent(service.name)}/duplicate`,
+            { method: "POST", body: overrides },
+          );
+          const created = data && data.service;
+          state.duplicatedServiceName = created && created.name ? created.name : null;
+          notify(
+            created && created.name
+              ? `Service dupliqué : « ${created.name} ».`
+              : "Service dupliqué.",
+          );
+          await loadServices();
+          highlightServiceCard(created && created.name);
+          // La marque ne sert qu'UNE fois : le prochain rendu ne la rejoue pas.
+          state.duplicatedServiceName = null;
+          return;
+        }
         if (editing) {
           await apiRequest(`/api/services/${encodeURIComponent(service.name)}`, { method: "PUT", body });
           // Les modèles ont peut-être changé : les anciens verdicts ne valent plus.
@@ -2701,6 +2770,29 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     });
     // formId conservé pour lisibilité (le bouton Enregistrer est associé via openForm).
     void formId;
+  }
+
+  /**
+   * Duplique un service CÔTÉ SERVEUR : ouvre le formulaire PRÉ-REMPLI avec la
+   * définition COMPLÈTE de la source (nom suggéré `<source>-copie`, étapes,
+   * capacités, priorité, rolling). L'enregistrement crée un NOUVEAU service
+   * (`POST /api/services/:name/duplicate`).
+   */
+  function duplicateService(service) {
+    openServiceForm(service, { duplicate: true });
+  }
+
+  /** Amène la carte donnée à l'écran (copie nouvelle en bas d'une longue liste). */
+  function highlightServiceCard(serviceName) {
+    if (!serviceName) return;
+    const list = $("services-list");
+    if (!list) return;
+    const target = Array.from(list.querySelectorAll("[data-service-name]")).find(
+      (el) => el.getAttribute("data-service-name") === String(serviceName),
+    );
+    if (target && typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({ block: "nearest" });
+    }
   }
 
   async function deleteService(service) {

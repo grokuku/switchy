@@ -4,6 +4,8 @@
  *
  *   GET    /api/services             → liste des services nommés
  *   POST   /api/services             → création (validation : nom unique, providerId existant, bornes)
+ *   POST   /api/services/:name/duplicate → COPIE d'un service (définition complète,
+ *                                      nom neuf « <source>-copie », corps facultatif)
  *   PUT    /api/services/:name       → mise à jour
  *   DELETE /api/services/:name       → suppression
  *   POST   /api/services/:name/test  → TEST d'une étape (ou de la chaîne), résultat structuré
@@ -16,6 +18,7 @@ import { Router, type Request, type Response } from "express";
 import {
   listServices,
   createService,
+  duplicateService,
   updateService,
   deleteService,
   getService,
@@ -83,6 +86,24 @@ router.get("/", (_req: Request, res: Response) => {
 router.post("/", requireCsrfForSession, rejectDefaultPassword, async (req: Request, res: Response) => {
   try {
     const service = await runCatalogMutation(() => createService(req.body));
+    res.status(201).json({ service });
+  } catch (err) {
+    const { status, body } = errorBody(err);
+    res.status(status).json(body);
+  }
+});
+
+// POST /api/services/:name/duplicate — copie d'un service CÔTÉ SERVEUR : la
+// définition COMPLÈTE de la source est recopiée (étapes : provider, modèle,
+// réflexion, `enabled` ; capacités ; `vision` tri-état ; `prioritaire`,
+// `rolling`, `enabled`). Le corps est FACULTATIF : une liste blanche de
+// surcharges (`name`, `description`, `principal`, `fallbacks`, `contextWindow`,
+// `maxOutputTokens`, `vision`, `prioritaire`, `rolling`, `enabled`) permet de
+// créer la copie avec un autre nom ou d'autres étapes. Un service ne porte
+// AUCUN secret : la réponse est le service lui-même (`{ service }`).
+router.post("/:name/duplicate", requireCsrfForSession, rejectDefaultPassword, async (req: Request, res: Response) => {
+  try {
+    const service = await runCatalogMutation(() => duplicateService(String(req.params.name), req.body));
     res.status(201).json({ service });
   } catch (err) {
     const { status, body } = errorBody(err);

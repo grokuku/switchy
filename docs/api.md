@@ -121,6 +121,7 @@ reste (`PUT`).
 | --- | --- | --- |
 | `GET` | `/api/services` | Liste des services nommés |
 | `POST` | `/api/services` | Création |
+| `POST` | `/api/services/:name/duplicate` | **Duplication** d'un service (définition complète, nom neuf) — `404` si la source n'existe pas |
 | `PUT` | `/api/services/:name` | Mise à jour |
 | `DELETE` | `/api/services/:name` | Suppression |
 
@@ -144,6 +145,28 @@ chaîne démarre sur le premier repli actif) ; **toutes** les étapes éteintes 
 > Migration douce : un ancien `catalog.json` contenant `reservations` reste
 > lisible — le champ est **ignoré**, `prioritaire` vaut `false` par défaut ; une
 > étape **sans** `enabled` vaut `true` (activée).
+
+### `POST /api/services/:name/duplicate` — copie d'un service
+
+Copie **côté serveur** d'un service : la **définition complète** de la source
+est recopiée dans un enregistrement **distinct** (aucune référence partagée).
+Un service ne porte **aucun secret** : la réponse est le service lui-même.
+
+- **Copié** : `description`, `principal` et `fallbacks` (provider, modèle,
+  réflexion, `enabled` **par étape**), `contextWindow`, `maxOutputTokens`,
+  `vision` (tri-état), `prioritaire`, `rolling`, `enabled`.
+- **Réinitialisé** : `name` (neuf, libre : `<source>-copie`, puis `-copie-2`,
+  `-copie-3`…), `createdAt` / `updatedAt`.
+- **Corps (facultatif)** : liste blanche de **surcharges** — `name`,
+  `description`, `principal`, `fallbacks`, `contextWindow`, `maxOutputTokens`,
+  `vision`, `prioritaire`, `rolling`, `enabled` — validées par les MÊMES règles
+  que `POST /api/services` (fournisseur inconnu dans une étape ⇒ `400`). Un
+  champ hors liste ⇒ `400`.
+- **Réponse** : `201` `{ "service": … }` (même forme que `POST /api/services`).
+  La source n'est **pas** modifiée.
+- **Erreurs** : `404` si le service source n'existe pas ; `409` si le `name` de
+  surcharge est déjà pris ; `400` si une surcharge est invalide (nom hors
+  `NAME_PATTERN` — pas de parenthèses —, capacités hors bornes…).
 
 **Validation** (réponses `400` `VALIDATION_ERROR` avec `errors[]`) : nom unique
 (`409` `CONFLICT` si dupliqué), `providerId` existant, bornes numériques

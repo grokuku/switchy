@@ -1070,3 +1070,139 @@ export function deleteService(name: string): void {
   catalog.services.splice(idx, 1);
   saveCatalog(catalog);
 }
+
+// ── Duplication d'un service ──
+
+/**
+ * Suffixe du NOM d'une copie de service : « <source>-copie », puis
+ * `-copie-2`, `-copie-3`… si pris.
+ *
+ * ⚠️ PAS de parenthèses (contrairement au LIBELLÉ d'un fournisseur, qui est
+ * libre) : le nom d'un service suit `NAME_PATTERN` (lettres, chiffres, espace,
+ * point, souligné, tiret) — « (copie) » serait refusé à la validation.
+ */
+const DUPLICATE_SERVICE_SUFFIX = "-copie";
+const MAX_SERVICE_NAME_LENGTH = 63;
+
+/**
+ * Nom LIBRE pour la copie d'un service (aucune collision possible) :
+ * `NAME_PATTERN` est respecté (la source le respecte déjà, le suffixe n'ajoute
+ * que `[a-z0-9-]`) et la longueur reste ≤ 63 — la base est tronquée et les
+ * séparateurs de fin retirés pour ne jamais produire `foo -copie`.
+ */
+function duplicateServiceNameOf(sourceName: string, isTaken: (name: string) => boolean): string {
+  for (let n = 1; n <= 1000; n++) {
+    const suffix = n === 1 ? DUPLICATE_SERVICE_SUFFIX : `${DUPLICATE_SERVICE_SUFFIX}-${n}`;
+    const base = sourceName.slice(0, MAX_SERVICE_NAME_LENGTH - suffix.length).replace(/[ ._-]+$/, "");
+    const candidate = `${base || "service"}${suffix}`;
+    if (NAME_PATTERN.test(candidate) && !isTaken(candidate)) return candidate;
+  }
+  throw ApiError.conflict(`cannot generate a free name for a copy of "${sourceName}"`);
+}
+
+/**
+ * Champs acceptés en SURCHARGE au moment de dupliquer un service (liste
+ * blanche). Aucun secret : un service n'en porte pas (contrairement à un
+ * fournisseur). Un champ hors liste (ex. `createdAt`, `__proto__`) → 400.
+ */
+export const DUPLICATE_SERVICE_OVERRIDE_FIELDS = [
+  "name",
+  "description",
+  "principal",
+  "fallbacks",
+  "contextWindow",
+  "maxOutputTokens",
+  "vision",
+  "prioritaire",
+  "rolling",
+  "enabled",
+] as const;
+
+/**
+ * Duplique un service CÔTÉ SERVEUR : la copie reprend la DÉFINITION COMPLÈTE de
+ * la source (étapes `principal`/`fallbacks` avec provider, modèle, réflexion,
+ * `enabled` par étape, capacités, `vision` tri-état, `prioritaire`, `rolling`,
+ * `enabled`).
+ *
+ * RÉINITIALISÉ : `name` (neuf, libre → « <source>-copie », ou la surcharge
+ * fournie), `createdAt`/`updatedAt` (maintenant).
+ *
+ * `overrides` (facultatif) : surcharges validées par les MÊMES règles que la
+ * création (`validateServiceBody`) — nom invalide ⇒ 400, nom déjà pris ⇒ 400,
+ * fournisseur inconnu dans une étape ⇒ 400, capacités hors bornes ⇒ 400.
+ *
+ * Le service SOURCE n'est pas touché : la copie est un enregistrement distinct
+ * (étapes recopiées, aucune référence partagée), poussé à la fin de la liste.
+ */
+export function duplicateService(name: string, overrides?: unknown): ServiceRecord {
+  const catalog = loadCatalog();
+  const source = catalog.services.find((s) => s.name === name);
+  if (!source) throw ApiError.notFound(`service "${name}" not found`);
+
+  const input = overrides === undefined || overrides === null ? {} : asRecord(overrides);
+  if (!input) throw ApiError.validation(["body must be a JSON object"]);
+
+  const allowed = new Set<string>(DUPLICATE_SERVICE_OVERRIDE_FIELDS);
+  const errors: string[] = [];
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) {
+      errors.push(
+        `${key}: not allowed when duplicating (allowed: ${DUPLICATE_SERVICE_OVERRIDE_FIELDS.join(", ")})`,
+      );
+    }
+  }
+
+  const taken = (candidate: string): boolean => catalog.services.some((s) => s.name === candidate);
+  let newName = duplicateServiceNameOf(source.name, taken);
+  if (input.name !== undefined) {
+    const wanted = requireString(input.name, "name", errors, MAX_SERVICE_NAME_LENGTH);
+    if (wanted !== null) {
+      if (!NAME_PATTERN.test(wanted)) {
+        errors.push(
+          "name: must start with a letter/digit and contain only letters, digits, dot, underscore, dash or space",
+        );
+      } else {
+        newName = wanted;
+      }
+    }
+  }
+
+  // Copie PROFONDE des étapes avant surcharge : la copie ne partage aucune
+  // référence avec la source ni avec l'objet en cache.
+  const copy: ServiceRecord = {
+    ...source,
+    name: newName,
+    principal: { ...source.principal },
+    fallbacks: (source.fallbacks ?? []).map((step) => ({ ...step })),
+  };
+
+  // Les surcharges sont validées par les MÊMES règles que la création : la
+  // source fournit tout champ omis (`mustExist`), le corps ne change que ce
+  // qu'il nomme.
+  const providerIds = new Set(catalog.providers.map((p) => p.id));
+  const merged: Record<string, unknown> = { ...copy, ...input, name: newName };
+  const parsed = validateServiceBody(merged, errors, providerIds, true, newName);
+  if (errors.length > 0) throw ApiError.validation(errors);
+  if (taken(newName)) throw ApiError.conflict(`service "${newName}" already exists`);
+
+  const now = new Date().toISOString();
+  const record: ServiceRecord = {
+    name: newName,
+    description: parsed.description ?? "",
+    principal: parsed.principal as ServiceStep,
+    fallbacks: parsed.fallbacks ?? [],
+    contextWindow: parsed.contextWindow as number,
+    maxOutputTokens: parsed.maxOutputTokens as number,
+    // Absente (ou `null`) = NON DÉCLARÉE : on n'écrit pas `vision: false`.
+    ...(typeof parsed.vision === "boolean" ? { vision: parsed.vision } : {}),
+    prioritaire: parsed.prioritaire ?? false,
+    rolling: parsed.rolling ?? false,
+    enabled: parsed.enabled ?? true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  catalog.services.push(record);
+  saveCatalog(catalog);
+  return record;
+}
