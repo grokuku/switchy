@@ -109,13 +109,31 @@ export function closestSupportedReasoningLevel(
   return lowest;
 }
 
-/** Le message d'erreur amont parle-t-il de `reasoning_effort` ? (regex tolérante) */
+/**
+ * Le message d'erreur amont parle-t-il de la RÉFLEXION ? (regex tolérante)
+ *
+ * Deux formes wire coexistent :
+ *   - chat/completions : `reasoning_effort` (parfois `reasoning effort` / `reasoning-effort`) ;
+ *   - responses : `reasoning.effort` (objet imbriqué — le POINT est un séparateur
+ *     comme un autre), et certains fournisseurs ne citent que le mot `effort`.
+ * ⚠️ Le mot `effort` isolé exige des FRONTIÈRES de lettres : « efforts »,
+ * « effortful » ne matchent PAS (aucun faux positif sur un message sans rapport).
+ */
 export function mentionsReasoningEffort(text: string): boolean {
-  return typeof text === "string" && /reasoning[\s_\-]*effort/i.test(text);
+  return typeof text === "string" && /reasoning[\s._\-]*effort|(?<![A-Za-z])effort(?![A-Za-z])/i.test(text);
 }
 
 /** Longueur examinée après « supported values » (les messages réels font < 120 car.). */
 const SUPPORTED_VALUES_SCAN_CHARS = 200;
+
+/**
+ * Fin de la LISTE des valeurs supportées : fin de ligne, fin du message JSON,
+ * fin de PHRASE (`.`, `!`, `?` suivi d'un blanc ou de la fin) ou `\n` littéral
+ * d'un message double-encodé. Sans cette coupe, tout ce qui SUIT la liste (une
+ * phrase du genre « … 'off' is not supported here ») était lu comme une valeur
+ * supportée ⇒ liste polluée par un `off`/`none` qui traîne.
+ */
+const SUPPORTED_VALUES_STOP = /[\r\n}]|[.!?](?=\s|$)|\\n/;
 
 /**
  * Extrait les niveaux cités par un message d'erreur 400 du type
@@ -123,10 +141,13 @@ const SUPPORTED_VALUES_SCAN_CHARS = 200;
  *   « Unsupported value: 'reasoning_effort' does not support 'none' with this
  *     model. Supported values are: 'low', 'medium', 'high', and 'xhigh'. »
  *
- * Regex TOLÉRANTE : on ne dépend ni des guillemets, ni de la ponctuation, ni de
- * la langue exacte du fournisseur (`supported values`, `Supported values are:`,
- * `supported values: low, high`…). Les mots qui ne sont pas des niveaux (`are`,
+ * Regex TOLÉRANTE : on ne dépend ni de la ponctuation, ni de la langue exacte du
+ * fournisseur (`supported values`, `Supported values are:`, `supported values:
+ * low, high`…). Les valeurs ENTRE GUILLEMETS font foi quand il y en a ; sinon
+ * les mots sont normalisés un à un. Les mots qui ne sont pas des niveaux (`are`,
  * `and`, `this`…) sont ignorés ; `none`/`off`/`disabled` valent `off`.
+ * ⚠️ La liste est coupée à la fin de la PHRASE : ce qui suit n'est jamais lu
+ * comme une valeur supportée.
  * ⚠️ Le marqueur exige une FRONTIÈRE DE MOT devant « supported » : sans elle,
  * « Un**supported value** : 'reasoning_effort'… » (le DÉBUT du message) était
  * pris pour la liste et on y lisait `none` ⇒ `off` comme valeur supportée.
@@ -138,11 +159,26 @@ export function parseSupportedReasoningValues(text: string): ReasoningLevel[] | 
   if (!marker) return null;
   const after = marker.index + marker[0].length;
   let tail = text.slice(after, after + SUPPORTED_VALUES_SCAN_CHARS);
-  // La liste s'arrête à la fin de la ligne ou du message JSON.
-  const stop = tail.search(/[\r\n}]/);
+  // La liste s'arrête à la fin de la ligne, du message JSON ou de la phrase.
+  const stop = tail.search(SUPPORTED_VALUES_STOP);
   if (stop >= 0) tail = tail.slice(0, stop);
+  // Guillemets échappés d'un message JSON (`\"low\"`) ramenés à des guillemets nus.
+  const cleaned = tail.replace(/\\"/g, '"');
+
+  // ① valeurs ENTRE GUILLEMETS (cas normal d'un message fournisseur) : dès
+  //    qu'il y en a au moins une exploitable, elles SEULES font foi — un mot
+  //    hors liste cité à côté (« this model », « retry ») ne peut plus entrer.
+  const quoted: ReasoningLevel[] = [];
+  for (const match of cleaned.matchAll(/['"`]([^'"`]{1,20})['"`]/g)) {
+    const level = normalizeReasoningLevel(match[1]);
+    if (level && !quoted.includes(level)) quoted.push(level);
+  }
+  if (quoted.length > 0) return quoted;
+
+  // ② sinon liste NUE (`supported values: low, high`) : chaque mot est
+  //    normalisé, ceux qui ne sont pas des niveaux (`are`, `and`…) sont ignorés.
   const levels: ReasoningLevel[] = [];
-  for (const match of tail.matchAll(/[A-Za-z_][A-Za-z0-9_]{1,15}/g)) {
+  for (const match of cleaned.matchAll(/[A-Za-z_][A-Za-z0-9_]{1,15}/g)) {
     const level = normalizeReasoningLevel(match[0]);
     if (level && !levels.includes(level)) levels.push(level);
   }

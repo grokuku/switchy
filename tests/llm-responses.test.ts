@@ -228,6 +228,52 @@ describe("POST /v1/responses — relais du format « Responses »", () => {
     expect(mock.calls[0].init.body ?? "").not.toContain("none");
   });
 
+  it("filet 400 « reasoning.effort » ⇒ niveaux appris + UN réessai avec le niveau le plus proche", async () => {
+    await seedResponses({ reasoning: "high" });
+    let calls = 0;
+    mock = installMockFetch(() => {
+      calls += 1;
+      return calls === 1
+        ? jsonResponse(
+            {
+              error: {
+                message:
+                  "Invalid value for 'reasoning.effort': 'high'. Supported values are: 'low', 'medium'.",
+              },
+            },
+            { status: 400 },
+          )
+        : sseResponse(RESPONSES_CHUNKS);
+    });
+
+    const res = await api(env.app).post("/v1/responses").send(responsesBody());
+    expect(res.status).toBe(200);
+    expect(res.text).toBe(RESPONSES_CHUNKS.join(""));
+    expect(mock.calls).toHaveLength(2);
+
+    const first = JSON.parse(mock.calls[0].init.body ?? "{}") as Record<string, unknown>;
+    expect(first.reasoning).toMatchObject({ effort: "high" });
+    const second = JSON.parse(mock.calls[1].init.body ?? "{}") as Record<string, unknown>;
+    // `high` refusé, `medium` = plus fort niveau supporté sous `high`.
+    expect(second.reasoning).toMatchObject({ effort: "medium" });
+    expect(second.reasoning_effort).toBeUndefined();
+    // Le corps du client reste intact (aucune conversion).
+    expect(second.input).toEqual(responsesBody().input);
+
+    const log = readLog();
+    expect(log).toHaveLength(2);
+    expect(log[0]).toMatchObject({ attempt: 0, result: "error", status: 400, reasoning: "high" });
+    expect(log[1]).toMatchObject({
+      attempt: 0,
+      result: "ok",
+      status: 200,
+      reasoning: "medium",
+      reasoningRetry: true,
+      reasoningDegraded: true,
+    });
+    expect(log[0].callId).toBe(log[1].callId);
+  });
+
   it("étape sans niveau fourni ⇒ le catalogue la stocke `off` ⇒ AUCUN champ `reasoning`", async () => {
     await seedProvider(env.app, {
       id: "gateway",

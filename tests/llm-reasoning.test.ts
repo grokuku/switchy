@@ -447,6 +447,37 @@ describe("③ filet 400 « supported values » — un seul réessai, même étap
     expect(mentionsReasoningEffort("unsupported value: 'temperature'")).toBe(false);
   });
 
+  it("détecte la forme « responses » (`reasoning.effort` et `effort` seul), sans faux positif", () => {
+    // Formes wire réellement rencontrées.
+    expect(mentionsReasoningEffort("Invalid value for 'reasoning.effort': 'none'.")).toBe(true);
+    expect(mentionsReasoningEffort("unsupported value: 'reasoning_effort'")).toBe(true);
+    expect(mentionsReasoningEffort("reasoning effort is not allowed")).toBe(true);
+    expect(mentionsReasoningEffort("Invalid value for 'effort': 'max'.")).toBe(true);
+    // ⚠️ Aucun faux positif : un mot qui CONTIENT « effort » n'en est pas un.
+    expect(mentionsReasoningEffort("too many efforts were retried")).toBe(false);
+    expect(mentionsReasoningEffort("an effortful request was rejected")).toBe(false);
+    expect(mentionsReasoningEffort("unsupported value: 'temperature'")).toBe(false);
+    expect(mentionsReasoningEffort("invalid model name")).toBe(false);
+  });
+
+  it("« supported values » : la liste s'arrête à la fin de la PHRASE (aucune valeur qui traîne)", () => {
+    // Ce qui suit la liste ne doit JAMAIS entrer dans la liste (`off` cite ici).
+    expect(
+      parseSupportedReasoningValues(
+        "Invalid value for 'reasoning.effort': 'high'. Supported values are: 'low', 'medium'. " +
+          "Note: 'off' is not supported on this model.",
+      ),
+    ).toEqual(["low", "medium"]);
+    // Guillemets échappés d'un message JSON.
+    expect(
+      parseSupportedReasoningValues(
+        '{"error":"bad value. Supported values: \\"low\\", \\"high\\". Use \\"none\\" to disable."}',
+      ),
+    ).toEqual(["low", "high"]);
+    // Liste NUE (sans guillemets) : toujours lue.
+    expect(parseSupportedReasoningValues("supported values: low, high")).toEqual(["low", "high"]);
+  });
+
   it("400 « supported values » ⇒ UN réessai avec la valeur corrigée, résultat final ok", async () => {
     await seedChatOff();
     let calls = 0;
