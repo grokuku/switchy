@@ -219,7 +219,9 @@ describe("feuille de style du sélecteur", () => {
 
   it("la ligne d'étape réserve une ligne pleine largeur au sélecteur", async () => {
     const css = (await request(env.app).get("/styles.css")).text;
-    expect(css).toContain('"model model model model model model"');
+    // Le sélecteur de modèle garde sa propre ligne, partagée avec le niveau de
+    // réflexion (qui dépend du modèle choisi — cf. ui-reasoning-next-to-model).
+    expect(css).toContain('"model model model model reasoning reasoning"');
     expect(css).toContain(".step-editor-row > .model-picker");
   });
 });

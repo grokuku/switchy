@@ -2127,16 +2127,18 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
 
 .step-editor-row {
   display: grid;
-  /* 1re ligne : on/off · poignée · libellé · fournisseur · réflexion · outils
-     2e ligne  : le SÉLECTEUR DE MODÈLE sur toute la largeur (combobox + son
-                 panneau de détail ont besoin de place ; une colonne étroite
-                 les rendrait inutilisables).
+  /* 1re ligne : on/off · poignée · libellé · FOURNISSEUR · outils
+     2e ligne  : le SÉLECTEUR DE MODÈLE (combobox + son panneau de détail ont
+                 besoin de place ; une colonne étroite les rendrait
+                 inutilisables) puis le NIVEAU DE RÉFLEXION, qui dépend du
+                 modèle choisi — jamais à côté du fournisseur (on pouvait le
+                 choisir avant le modèle, et d'un modèle à l'autre ça change).
      3e ligne  : l'indice de réflexion. */
   grid-template-columns:
     auto auto minmax(62px, auto) minmax(150px, 1.1fr) minmax(110px, 0.6fr) auto;
   grid-template-areas:
-    "on grip role provider reasoning tools"
-    "model model model model model model"
+    "on grip role provider provider provider tools"
+    "model model model model reasoning reasoning"
     "hint hint hint hint hint hint";
   gap: 8px;
   align-items: center;

@@ -604,6 +604,22 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
   }
 
   /**
+   * Remplit un <select> avec la LISTE STANDARD (niveaux inconnus du fournisseur
+   * ou aucun modèle choisi). La valeur courante est CONSERVÉE : si elle n'est pas
+   * dans la liste standard, elle y est ajoutée (tolérance — un service existant
+   * n'est jamais modifié en silence).
+   */
+  function applyStandardReasoning(select) {
+    const current = select.value;
+    const list = STANDARD_REASONING_LEVELS.slice();
+    if (current && !list.includes(current)) list.push(current);
+    select.replaceChildren();
+    for (const value of list) select.append(h("option", { value, text: reasoningLabel(value) }));
+    if (current && list.includes(current)) select.value = current;
+    return null;
+  }
+
+  /**
    * Remplit un <select> depuis la DÉTECTION serveur et renvoie une phrase d'état,
    * ou `null` si le fournisseur n'a rien exposé (on laisse le sélecteur tel quel).
    *
@@ -612,6 +628,10 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
    * ⚠️ Un niveau enregistré absent de la détection est CONSERVÉ (tolérance : un
    * service antérieur ne doit jamais être modifié en silence — le serveur le
    * replie à l'envoi sur le niveau supporté le plus proche).
+   * ⚠️ Seulement si ce niveau est un CHOIX RÉEL (`preserve`) : la valeur par
+   * défaut « off » d'une étape neuve n'est JAMAIS réintroduite, sinon on
+   * proposerait « désactivée » à un modèle qui ne l'accepte pas (llama-swap
+   * annonce `low, medium, high, xhigh` pour `muse-glimmer`).
    */
   function applyDetectedReasoning(select, info, preserve) {
     const detected = Array.isArray(info && info.reasoningLevels)
@@ -620,7 +640,7 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     if (detected.length === 0) return null;
     const current = select.value;
     const list = detected.slice();
-    if (current && !list.includes(current)) list.unshift(current);
+    if (preserve && current && !list.includes(current)) list.unshift(current);
     select.replaceChildren();
     for (const value of list) select.append(h("option", { value, text: reasoningLabel(value) }));
     const def = info.reasoningDefault;
@@ -809,12 +829,13 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
    */
   function listModelInfo(model, providerId) {
     if (!model || typeof model !== "object") return null;
+    const reasoningDetected = Array.isArray(model.reasoningLevels);
     const detected =
       typeof model.contextWindow === "number" ||
       typeof model.maxOutputTokens === "number" ||
       !!model.capabilities ||
-      Array.isArray(model.reasoningLevels);
-    return { ...model, providerId, detected };
+      reasoningDetected;
+    return { ...model, providerId, detected, reasoningDetected };
   }
 
   // ════════════════════════════════════════════════════════════════════════
@@ -2262,7 +2283,12 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         const providerId = providerSel.value;
         const modelId = model.getValue();
         hint.hidden = true;
-        if (!providerId || !modelId) return;
+        if (!providerId || !modelId) {
+          // Aucun modèle choisi : liste standard (comportement d'avant), aucune
+          // détection à afficher.
+          applyStandardReasoning(reasoningSel);
+          return;
+        }
         try {
           const data = await apiRequest(
             `/api/providers/${encodeURIComponent(providerId)}/models/${encodeURIComponent(modelId)}`,
@@ -2272,7 +2298,15 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
           // Un niveau déjà enregistré (≠ défaut « off ») n'est jamais écrasé.
           const preserve =
             reasoningSel.dataset.touched === "1" || (step.reasoning && step.reasoning !== "off");
-          const note = info.detected ? applyDetectedReasoning(reasoningSel, info, preserve) : null;
+          // ⚠️ `reasoningDetected` (niveaux RÉELLEMENT lus), pas `detected` : un
+          // fournisseur qui n'annonce que `context_window` ne doit pas faire
+          // passer la liste standard pour une liste détectée.
+          const levelsKnown =
+            info.reasoningDetected === true ||
+            (info.reasoningDetected === undefined && info.detected === true);
+          const note = levelsKnown
+            ? applyDetectedReasoning(reasoningSel, info, preserve)
+            : applyStandardReasoning(reasoningSel);
           if (userAction && index === 0 && typeof opts.onCapabilities === "function") {
             opts.onCapabilities(info, providerId);
           }

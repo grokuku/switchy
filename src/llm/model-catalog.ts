@@ -26,7 +26,12 @@
 import { createHash } from "node:crypto";
 import { getProvider, type ProviderRecord, type ReasoningLevel } from "../catalog-store.js";
 import { ApiError } from "../utils/api-error.js";
-import { isOllamaProvider, normalizeReasoningLevel, STANDARD_REASONING_LEVELS } from "./reasoning.js";
+import {
+  isOllamaProvider,
+  normalizeReasoningLevel,
+  REASONING_LEVEL_ORDER,
+  STANDARD_REASONING_LEVELS,
+} from "./reasoning.js";
 import {
   detectedReasoningLevels,
   rememberDetectedReasoningLevels,
@@ -105,6 +110,16 @@ export interface ProviderModelDetails {
   source: ModelSource;
   /** `true` si le fournisseur a réellement exposé des capacités. */
   detected: boolean;
+  /**
+   * `true` si (et seulement si) la LISTE DES NIVEAUX de réflexion a été lue
+   * chez le fournisseur (ou apprise d'un 400).
+   *
+   * ⚠️ DISTINCT de `detected` : un fournisseur qui annonce `context_window`
+   * sans aucun niveau donne `detected: true` ET `reasoningDetected: false` —
+   * l'interface ne doit alors PAS présenter la liste standard comme
+   * « détectée », et cette liste ne doit JAMAIS être mémorisée comme apprise.
+   */
+  reasoningDetected: boolean;
   capabilities?: ProviderCapabilities;
   contextWindow?: number;
   maxOutputTokens?: number;
@@ -409,13 +424,88 @@ export function parseEffortLevels(effort: unknown): ReasoningLevel[] | null {
     const obj = effort as Record<string, unknown>;
     supported = obj.supported_levels ?? obj.supportedLevels ?? obj.levels;
   }
-  if (!Array.isArray(supported)) return null;
+  return normalizeLevelList(supported);
+}
+
+/**
+ * Normalise une liste BRUTE de niveaux venant du fournisseur : minuscules,
+ * doublons retirés, valeurs inconnues ignorées (`normalizeReasoningLevel`),
+ * ordre du fournisseur conservé. `null` si rien d'exploitable.
+ *
+ * ⚠️ N'AJOUTE JAMAIS `off` : la liste renvoyée est EXACTEMENT ce que le
+ * serveur a annoncé (llama-swap annonce `low, medium, high, xhigh` pour
+ * `muse-glimmer` — proposer « désactivée » serait une valeur inventée).
+ */
+function normalizeLevelList(values: unknown): ReasoningLevel[] | null {
+  if (!Array.isArray(values)) return null;
   const levels: ReasoningLevel[] = [];
-  for (const raw of supported) {
+  for (const raw of values) {
     const level = normalizeReasoningLevel(raw);
     if (level && !levels.includes(level)) levels.push(level);
   }
   return levels.length > 0 ? levels : null;
+}
+
+/**
+ * Lit les niveaux du bloc `reasoning` (llama-swap publie PAR MODÈLE
+ * `reasoning: { mandatory, supported_efforts: ["low", "medium", …] }`).
+ * Accepte aussi `supportedEfforts`, `efforts`, `supported_levels`, `levels`
+ * — ainsi qu'un tableau nu.
+ */
+export function parseReasoningLevels(reasoning: unknown): ReasoningLevel[] | null {
+  if (Array.isArray(reasoning)) return normalizeLevelList(reasoning);
+  if (!reasoning || typeof reasoning !== "object") return null;
+  const obj = reasoning as Record<string, unknown>;
+  return normalizeLevelList(
+    obj.supported_efforts ?? obj.supportedEfforts ?? obj.efforts ?? obj.supported_levels ?? obj.levels,
+  );
+}
+
+/**
+ * Lit les niveaux de `reasoning_options` (llama-swap :
+ * `[{ type: "effort", values: ["low", "medium", …] }]`). Seule l'entrée
+ * `type: "effort"` porte des niveaux ; les autres options sont ignorées —
+ * aucune valeur inventée.
+ */
+export function parseReasoningOptions(options: unknown): ReasoningLevel[] | null {
+  if (!Array.isArray(options)) return null;
+  for (const option of options) {
+    if (!option || typeof option !== "object" || Array.isArray(option)) continue;
+    const obj = option as Record<string, unknown>;
+    const type = typeof obj.type === "string" ? obj.type.trim().toLowerCase() : "";
+    if (type !== "effort") continue;
+    const levels = normalizeLevelList(obj.values ?? obj.supported_values ?? obj.levels);
+    if (levels) return levels;
+  }
+  return null;
+}
+
+/**
+ * Lit les niveaux de `capabilities.effort` (llama-swap :
+ * `capabilities: { effort: { low: { supported: true }, …, supported: true } }`).
+ *
+ * ⚠️ La clé `supported` de ce bloc est un BOOLÉEN global (`true`), pas un
+ * niveau : elle est IGNORÉE. Ne comptent que les clés dont la valeur est un
+ * objet `{ supported: true }`.
+ *
+ * ⚠️ ORDRE : les clés d'un objet JSON n'ont pas de sens de lecture
+ * (llama-swap les trie alphabétiquement : `high, low, max, medium, xhigh`) —
+ * cette forme est donc triée par `REASONING_LEVEL_ORDER`.
+ */
+export function parseCapabilitiesEffortLevels(capabilities: unknown): ReasoningLevel[] | null {
+  if (!capabilities || typeof capabilities !== "object" || Array.isArray(capabilities)) return null;
+  const effort = (capabilities as Record<string, unknown>).effort;
+  if (!effort || typeof effort !== "object" || Array.isArray(effort)) return null;
+  const levels: ReasoningLevel[] = [];
+  for (const [key, value] of Object.entries(effort as Record<string, unknown>)) {
+    if (key === "supported") continue; // booléen global, pas un niveau
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    if (declaredFlag((value as Record<string, unknown>).supported) !== true) continue;
+    const level = normalizeReasoningLevel(key);
+    if (level && !levels.includes(level)) levels.push(level);
+  }
+  if (levels.length === 0) return null;
+  return levels.sort((a, b) => REASONING_LEVEL_ORDER.indexOf(a) - REASONING_LEVEL_ORDER.indexOf(b));
 }
 
 function positiveNumber(value: unknown): number | undefined {
@@ -481,13 +571,18 @@ export function parseDeclaredCapabilities(raw: unknown): {
  *   - `contextWindow` ← `context_window` ?? `context_length` ;
  *   - `maxOutputTokens` ← `max_output_tokens` ?? `max_completion_tokens` ;
  *   - `vision` ← `capabilities.vision` ?? `input_modalities` (image/vision) ;
- *   - `thinking` ← `capabilities.reasoning` ?? `effort.supported_levels` ;
+ *   - `thinking` ← `capabilities.reasoning` ?? niveaux de réflexion détectés ;
  *   - `tools` ← `capabilities.tools` — NON déclaré = champ ABSENT (le défaut
  *     « outillé » est appliqué par le consommateur, pas ici) ;
  *   - `capabilities` n'est présent que si AU MOINS une capacité est déclarée, et
  *     ne contient QUE les capacités réellement déclarées (jamais de `false`
  *     inventé pour un champ muet) ;
- *   - `reasoningLevels` n'est présent que si le fournisseur les déclare.
+ *   - `reasoningLevels` n'est présent que si le fournisseur les déclare, lu dans
+ *     la PREMIÈRE des quatre formes trouvées (ordre arrêté) :
+ *       1. `effort` (`supported_levels` | `supportedLevels` | `levels`) — DeepSeek ;
+ *       2. `reasoning.supported_efforts` — llama-swap ;
+ *       3. `reasoning_options` → entrée `{ type: "effort" }` → `values` — llama-swap ;
+ *       4. `capabilities.effort` → clés `{ supported: true }` — llama-swap.
  */
 export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | null {
   let record: Record<string, unknown> | null = null;
@@ -507,7 +602,13 @@ export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | nul
 
   const declared = parseDeclaredCapabilities(record.capabilities);
   const vision = declared.vision ?? inputModalitiesIncludeImage(record.input_modalities);
-  const effortLevels = parseEffortLevels(record.effort);
+  const effortLevels =
+    // PREMIÈRE forme trouvée (ordre arrêté, cf. doc ci-dessus) : on ne mélange
+    // jamais deux sources — la liste renvoyée vient d'UN champ du serveur.
+    parseEffortLevels(record.effort) ??
+    parseReasoningLevels(record.reasoning) ??
+    parseReasoningOptions(record.reasoning_options) ??
+    parseCapabilitiesEffortLevels(record.capabilities);
   const thinking = declared.thinking ?? (effortLevels ? effortLevels.some((l) => l !== "off") : undefined);
   // Seules les capacités RÉELLEMENT déclarées sont écrites : un fournisseur qui
   // n'annonce que `tools: true` ne doit pas produire `vision: false`.
@@ -534,11 +635,11 @@ export function parseOpenAiModelEntry(entry: unknown): ParsedProviderModel | nul
  * Superpose la liste de niveaux APPRISE en mémoire (`detected-levels.ts`) sur un
  * détail de modèle.
  *
- * Quand une liste a été apprise — `effort.supported_levels` d'un `/models`, ou
- * les valeurs citées par un 400 (`relay.ts`, correctif B) — elle PRIME sur la
- * liste standard (`off, low, medium, high`, qui propose un `off` que le modèle
- * refuse parfois) et `detected` devient VRAI : la note « capacités non exposées
- * par ce fournisseur » disparaît, puisqu'on sait désormais quelque chose.
+ * Quand une liste a été apprise — niveaux d'un `/models`, ou valeurs citées par un
+ * 400 (`relay.ts`, correctif B) — elle PRIME sur la liste standard
+ * (`off, low, medium, high`, qui propose un `off` que le modèle refuse parfois)
+ * et `detected`/`reasoningDetected` deviennent VRAIS : la note « niveaux non
+ * exposés » disparaît, puisqu'on sait désormais quelque chose.
  *
  * ⚠️ Rien d'appris ⇒ le détail est rendu TEL QUEL (comportement inchangé :
  * liste standard + `detected: false` + note).
@@ -557,7 +658,7 @@ function applyLearnedReasoningLevels(
   const learned = detectedReasoningLevels(provider, model);
   if (!learned || learned.length === 0) return details;
   const { note: _note, ...rest } = details;
-  return { ...rest, detected: true, reasoningLevels: [...learned] };
+  return { ...rest, detected: true, reasoningDetected: true, reasoningLevels: [...learned] };
 }
 
 /**
@@ -588,6 +689,17 @@ function applyLearnedReasoningLevelsToList(models: ProviderModel[], provider: Pr
   });
   return changed ? applied : models;
 }
+
+/** Note affichée quand RIEN n'a été exposé (ni contexte, ni capacités). */
+const NOTE_NOTHING_EXPOSED =
+  "Capacités non exposées par ce fournisseur (API OpenAI-compatible) — liste standard proposée, renseignez à la main.";
+
+/**
+ * Note affichée quand des capacités SONT exposées mais pas les niveaux de
+ * réflexion : les niveaux proposés restent la liste standard.
+ */
+const NOTE_LEVELS_NOT_EXPOSED =
+  "Niveaux de réflexion non exposés par ce fournisseur (API OpenAI-compatible) — liste standard proposée, renseignez à la main.";
 
 /**
  * Interroge le fournisseur pour les capacités d'un modèle. Ollama natif expose
@@ -637,6 +749,10 @@ export async function describeProviderModel(
       providerId,
       source,
       detected: capabilities !== undefined || thinking !== null,
+      // Les niveaux ne sont « détectés » que si le bloc Ollama `thinking` a été
+      // RÉELLEMENT lu : la liste standard déduite de la seule capacité
+      // `thinking` n'est pas une information sur ce modèle.
+      reasoningDetected: thinking !== null,
       ...(capabilities ? { capabilities } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       reasoningLevels: reasoningLevelsFor(capabilities, thinking),
@@ -668,17 +784,24 @@ export async function describeProviderModel(
     // MÊME parsing que la liste (source unique) : le détail ne peut pas
     // annoncer autre chose que ce que le sélecteur affiche déjà.
     const parsed = entry ? parseOpenAiModelEntry(entry) : null;
+    // ② DEUX indicateurs DISTINCTS : « quelque chose d'exposé » (`detected`, qui
+    // garde son sens : contexte, sortie max, capacités…) et « les NIVEAUX ont
+    // été lus » (`reasoningDetected`). Un fournisseur qui annonce
+    // `context_window` sans aucun niveau donnait `detected: true` ⇒ la liste
+    // standard était présentée comme détectée (et mémorisée comme apprise).
+    const reasoningDetected = parsed !== null && parsed.reasoningLevels !== undefined;
     const detected =
       parsed !== null &&
       (parsed.capabilities !== undefined ||
         parsed.contextWindow !== undefined ||
         parsed.maxOutputTokens !== undefined ||
-        parsed.reasoningLevels !== undefined);
+        reasoningDetected);
     details = {
       model,
       providerId,
       source,
       detected,
+      reasoningDetected,
       ...(parsed && parsed.capabilities
         ? {
             capabilities: {
@@ -697,19 +820,18 @@ export async function describeProviderModel(
       ...(parsed && parsed.contextWindow !== undefined ? { contextWindow: parsed.contextWindow } : {}),
       ...(parsed && parsed.maxOutputTokens !== undefined ? { maxOutputTokens: parsed.maxOutputTokens } : {}),
       reasoningLevels: (parsed && parsed.reasoningLevels) ?? [...STANDARD_REASONING_LEVELS],
-      ...(detected
-        ? {}
-        : {
-            note: "Capacités non exposées par ce fournisseur (API OpenAI-compatible) — liste standard proposée, renseignez à la main.",
-          }),
+      // ⚠️ La note « non exposé » suit les NIVEAUX, pas `detected` : les niveaux
+      // proposés sont la liste standard tant qu'aucune liste réelle n'a été lue.
+      ...(reasoningDetected ? {} : { note: detected ? NOTE_LEVELS_NOT_EXPOSED : NOTE_NOTHING_EXPOSED }),
     };
   }
 
   setCacheEntry(detailsCache, key, details);
-  // ⚠️ UNIQUEMENT quand la détection est RÉELLE (`detected: true`) : la liste
-  // « standard » (avec `off`) n'est PAS une information sur ce modèle — la
-  // mémoriser ferait dégrader des niveaux valides.
-  if (details.detected) rememberDetectedReasoningLevels(provider, model, details.reasoningLevels);
+  // ⚠️ UNIQUEMENT quand les NIVEAUX ont été RÉELLEMENT lus
+  // (`reasoningDetected`) : la liste « standard » (avec `off`) n'est PAS une
+  // information sur ce modèle — la mémoriser ferait dégrader des niveaux
+  // valides et présenterait ce repli comme « appris » pour chaque modèle.
+  if (details.reasoningDetected) rememberDetectedReasoningLevels(provider, model, details.reasoningLevels);
   return applyLearnedReasoningLevels(details, provider, model);
 }
 
