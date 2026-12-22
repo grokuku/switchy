@@ -6,6 +6,8 @@
  *   POST   /api/services             → création (validation : nom unique, providerId existant, bornes)
  *   POST   /api/services/:name/duplicate → COPIE d'un service (définition complète,
  *                                      nom neuf « <source>-copie », corps facultatif)
+ *   POST   /api/services/:name/rename → RENOMMAGE (le nom EST l'identifiant
+ *                                      appelé par les clients ; corps `{ name }`)
  *   PUT    /api/services/:name       → mise à jour
  *   DELETE /api/services/:name       → suppression
  *   POST   /api/services/:name/test  → TEST d'une étape (ou de la chaîne), résultat structuré
@@ -19,6 +21,7 @@ import {
   listServices,
   createService,
   duplicateService,
+  renameService,
   updateService,
   deleteService,
   getService,
@@ -105,6 +108,28 @@ router.post("/:name/duplicate", requireCsrfForSession, rejectDefaultPassword, as
   try {
     const service = await runCatalogMutation(() => duplicateService(String(req.params.name), req.body));
     res.status(201).json({ service });
+  } catch (err) {
+    const { status, body } = errorBody(err);
+    res.status(status).json(body);
+  }
+});
+
+// POST /api/services/:name/rename — RENOMMAGE d'un service.
+//
+// ⚠️ Le NOM d'un service est l'IDENTIFIANT que les clients envoient
+// (`model: "Deepseek-Slow"` sur `/v1/chat/completions` et `/v1/responses`,
+// `GET /v1/models/:id`) : renommer change ce que les clients doivent appeler.
+// Rien d'autre ne bouge (étapes, capacités, réglages, `createdAt`, ordre) sinon
+// `updatedAt`. Corps `{ name }` (liste blanche). Un service ne porte aucun
+// secret : la réponse est le service lui-même (`{ service }`).
+//
+// Réponses : 200 `{ service }` (nom identique à l'actuel = 200 sans changement),
+// 400 `VALIDATION_ERROR` (nom hors `NAME_PATTERN`, champ hors liste, nom
+// manquant), 404 `NOT_FOUND` (service inconnu), 409 `CONFLICT` (nom déjà pris).
+router.post("/:name/rename", requireCsrfForSession, rejectDefaultPassword, async (req: Request, res: Response) => {
+  try {
+    const service = await runCatalogMutation(() => renameService(String(req.params.name), req.body));
+    res.json({ service });
   } catch (err) {
     const { status, body } = errorBody(err);
     res.status(status).json(body);

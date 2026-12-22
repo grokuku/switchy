@@ -2871,14 +2871,38 @@ html[data-theme$="-light"] .theme-toggle .icon--moon {
   }
 }
 
-.item-card.is-duplicated {
+.item-card.is-duplicated,
+.item-card.is-renamed {
   animation: provider-duplicated-flash 1600ms ease-out;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .item-card.is-duplicated {
+  .item-card.is-duplicated,
+  .item-card.is-renamed {
     animation: none;
   }
+}
+
+/* Encadré d'AVERTISSEMENT du renommage d'un service (modale « Renommer »). */
+.rename-warning {
+  border: 1px solid color-mix(in srgb, var(--switchy-warn) 45%, var(--switchy-border));
+  border-left-width: 4px;
+  border-radius: var(--switchy-radius-md);
+  background: color-mix(in srgb, var(--switchy-warn) 10%, transparent);
+  padding: 12px 14px;
+  margin: 0 0 4px;
+}
+.rename-warning p {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.rename-warning p:last-child {
+  margin-bottom: 0;
+}
+.rename-warning .rename-warning-title {
+  font-weight: 600;
+  color: var(--switchy-warn);
 }
 
 .model-status {

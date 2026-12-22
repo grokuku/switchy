@@ -563,6 +563,9 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     duplicatedProviderId: null,
     /** Même marque, côté services (nom de la copie fraîchement créée). */
     duplicatedServiceName: null,
+    /** Service fraîchement RENOMMÉ : sa carte est mise en évidence au prochain
+     * rendu (puis la marque est levée) — même mécanique que la duplication. */
+    renamedServiceName: null,
   };
 
   const PROVIDER_TYPES = [
@@ -1795,8 +1798,13 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
     // Un service désactivé reste VISIBLE (on doit pouvoir le réactiver) mais
     // atténué : l'écran ne laisse jamais croire qu'il sert des appels.
     const duplicate = s.name === state.duplicatedServiceName;
+    const renamed = s.name === state.renamedServiceName;
     const card = h("article", {
-      class: "card item-card" + (s.enabled ? "" : " is-disabled") + (duplicate ? " is-duplicated" : ""),
+      class:
+        "card item-card" +
+        (s.enabled ? "" : " is-disabled") +
+        (duplicate ? " is-duplicated" : "") +
+        (renamed ? " is-renamed" : ""),
       attrs: { "data-service-name": s.name },
     });
 
@@ -1825,6 +1833,17 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
         iconOnly: true,
         attrs: { "data-focus-key": `service:${s.name}:duplicate` },
         on: { click: () => duplicateService(s) },
+      }),
+    );
+    // Renommer : le nom EST l'identifiant appelé par les clients — un flux
+    // DÉDIÉ (avertissement + saisie du nouveau nom + confirmation), jamais un
+    // champ libre dans le formulaire d'édition.
+    actions.append(
+      iconButton("edit", "Renommer", {
+        class: "btn btn--icon",
+        iconOnly: true,
+        attrs: { "data-focus-key": `service:${s.name}:rename` },
+        on: { click: () => renameService(s) },
       }),
     );
     actions.append(
@@ -2780,6 +2799,93 @@ import { createModelPicker, createPrefillTracker, declaresCapability, planPrefil
    */
   function duplicateService(service) {
     openServiceForm(service, { duplicate: true });
+  }
+
+  /**
+   * RENOMMAGE d'un service — flux DÉDIÉ (jamais un champ libre dans le
+   * formulaire d'édition) : un avertissement explicite, le nom actuel
+   * pré-rempli et modifiable, puis la confirmation (`POST
+   * /api/services/:name/rename`). Le nom d'un service est l'IDENTIFIANT que les
+   * clients envoient (`model: "..."` sur `/v1/chat/completions`, `/v1/responses`,
+   * `/v1/models/:id`) : après le renommage, l'ancien nom ne répond plus.
+   */
+  function renameService(service) {
+    const form = h("form", { class: "form-grid", attrs: { id: nextId("service-rename-form") } });
+
+    // AVERTISSEMENT — l'essentiel de la demande : dit ce qui casse, sans
+    // jargon et sans dramatiser. Ton calme, sans ambiguïté.
+    const warning = h("div", { class: "rename-warning", attrs: { role: "note" } });
+    warning.append(
+      h("p", {
+        class: "rename-warning-title",
+        text: "⚠ Renommer ce service change le nom que les clients utilisent",
+      }),
+    );
+    warning.append(
+      h("p", {
+        text: `Les clients appellent ce service par son nom (modèle : « ${service.name} ») sur /v1/chat/completions et /v1/responses. Après le renommage, l'ancien nom ne répondra plus : il faudra le mettre à jour dans Pi-Web, Yuki et tout autre client qui l'utilise.`,
+      }),
+    );
+    warning.append(
+      h("p", {
+        text: "Le reste du service ne change pas (étapes, fournisseurs, capacités, priorité). L'historique d'appels n'est pas déplacé : l'activité d'avant et d'après le renommage apparaît en deux séries distinctes dans le tableau de bord.",
+      }),
+    );
+    form.append(warning);
+
+    const nameInput = inputText(service.name);
+    nameInput.setAttribute("placeholder", "ex. Deepseek-Fast");
+    nameInput.required = true;
+    form.append(
+      field(
+        "nouveau nom du service",
+        nameInput,
+        "Le nom appelé par les clients (unique ; lettres, chiffres, espace, point, souligné, tiret).",
+      ),
+    );
+
+    openForm({
+      modalId: "service-rename",
+      title: `Renommer « ${service.name} »`,
+      form,
+      save: async () => {
+        const wanted = nameInput.value.trim();
+        if (wanted === "") throw new Error("Saisissez le nouveau nom du service.");
+        if (wanted === service.name) {
+          throw new Error("Le nouveau nom est identique à l'actuel : rien à changer.");
+        }
+        const data = await apiRequest(`/api/services/${encodeURIComponent(service.name)}/rename`, {
+          method: "POST",
+          body: { name: wanted },
+        }).catch((err) => {
+          // Refus de l'API : message FRANÇAIS clair, la modale reste ouverte et
+          // RIEN ne change à l'écran (la carte garde son ancien nom).
+          const status = err && err.status;
+          if (status === 409) {
+            throw new Error(`Ce nom est déjà utilisé par un autre service : « ${wanted} » n'est pas libre.`);
+          }
+          if (status === 400) {
+            throw new Error(
+              "Nom refusé : lettres, chiffres, espace, point, souligné ou tiret ; 63 caractères maximum ; pas de parenthèses.",
+            );
+          }
+          if (status === 404) {
+            throw new Error("Ce service n'existe plus : fermez et rechargez la liste.");
+          }
+          throw err;
+        });
+        const renamed = data && data.service;
+        const nextName = renamed && renamed.name ? renamed.name : wanted;
+        // Les verdicts de test de l'ANCIEN nom ne valent plus.
+        clearStepTests(service.name);
+        state.renamedServiceName = nextName;
+        notify(`Service renommé : « ${service.name} » → « ${nextName} ».`);
+        await loadServices();
+        highlightServiceCard(nextName);
+        // La marque ne sert qu'UNE fois : le prochain rendu ne la rejoue pas.
+        state.renamedServiceName = null;
+      },
+    });
   }
 
   /** Amène la carte donnée à l'écran (copie nouvelle en bas d'une longue liste). */

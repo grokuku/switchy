@@ -69,6 +69,8 @@ export const LIMITS = {
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$/;
+/** Longueur maximale du NOM d'un service (alignée sur `NAME_PATTERN`). */
+const MAX_SERVICE_NAME_LENGTH = 63;
 
 // ── Types persistés ──
 
@@ -1063,6 +1065,66 @@ export function updateService(name: string, input: unknown): ServiceRecord {
   return next;
 }
 
+/**
+ * RENOMMAGE d'un service — le NOM est l'IDENTIFIANT que les clients envoient
+ * (`model: "Deepseek-Slow"` sur `/v1/chat/completions` et `/v1/responses`,
+ * `GET /v1/models/:id`) : c'est la SEULE chose qui change ici. Étapes,
+ * capacités, `prioritaire`, `rolling`, `enabled` et `createdAt` sont intacts
+ * (l'ordre dans le catalogue aussi) ; seul `updatedAt` est touché.
+ *
+ * Corps : `{ name }` — liste blanche (`name` seul ; un autre champ ⇒ 400).
+ *   - service inconnu              ⇒ 404 `NOT_FOUND` ;
+ *   - nom invalide (`NAME_PATTERN`) ⇒ 400 `VALIDATION_ERROR` (mêmes règles que
+ *     la création : pas de parenthèses, 63 caractères max) ;
+ *   - nom DÉJÀ pris                ⇒ 409 `CONFLICT` (aucun écrasement) ;
+ *   - nom IDENTIQUE à l'actuel     ⇒ 200, aucun changement (idempotent).
+ *
+ * ⚠️ L'HISTORIQUE D'APPELS n'est PAS migré : `calls-log` enregistre le nom du
+ * service À CHAQUE appel (`service`) — l'activité d'avant et d'après le
+ * renommage forme deux séries distinctes dans le tableau de bord.
+ * ⚠️ Rien d'autre ne référence un service PAR SON NOM côté serveur : les
+ * niveaux de réflexion appris sont indexés `provider|model`, la clé d'affinité
+ * porte sur le fournisseur, les étapes portent `providerId`. Seuls les CLIENTS
+ * (Pi-Web, Yuki…) envoient le nom comme `model` : à eux de suivre.
+ */
+export function renameService(name: string, input: unknown): ServiceRecord {
+  const body = asRecord(input);
+  if (!body) throw ApiError.validation(["body must be a JSON object"]);
+
+  const catalog = loadCatalog();
+  const idx = catalog.services.findIndex((s) => s.name === name);
+  if (idx < 0) throw ApiError.notFound(`service "${name}" not found`);
+
+  const errors: string[] = [];
+  for (const key of Object.keys(body)) {
+    if (key !== "name") errors.push(`${key}: not allowed when renaming (allowed: name)`);
+  }
+  // MÊMES règles que la création / la mise à jour : motif, longueur, message.
+  // `""` quand le champ manque → « name: required, must be a non-empty string ».
+  const parsed = validateServiceBody(
+    { name: body.name === undefined ? "" : body.name },
+    errors,
+    new Set<string>(),
+    false,
+    name,
+  );
+  if (errors.length > 0) throw ApiError.validation(errors);
+
+  const newName = parsed.name as string;
+  const current = catalog.services[idx];
+  // Renommer vers le nom ACTUEL n'est pas une erreur, mais ne change rien
+  // (aucune écriture disque, `updatedAt` intact).
+  if (newName === name) return current;
+  if (catalog.services.some((s) => s.name === newName)) {
+    throw ApiError.conflict(`service "${newName}" already exists`);
+  }
+
+  const next: ServiceRecord = { ...current, name: newName, updatedAt: new Date().toISOString() };
+  catalog.services[idx] = next;
+  saveCatalog(catalog);
+  return next;
+}
+
 export function deleteService(name: string): void {
   const catalog = loadCatalog();
   const idx = catalog.services.findIndex((s) => s.name === name);
@@ -1082,7 +1144,6 @@ export function deleteService(name: string): void {
  * point, souligné, tiret) — « (copie) » serait refusé à la validation.
  */
 const DUPLICATE_SERVICE_SUFFIX = "-copie";
-const MAX_SERVICE_NAME_LENGTH = 63;
 
 /**
  * Nom LIBRE pour la copie d'un service (aucune collision possible) :

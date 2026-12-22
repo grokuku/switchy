@@ -122,6 +122,7 @@ reste (`PUT`).
 | `GET` | `/api/services` | Liste des services nommés |
 | `POST` | `/api/services` | Création |
 | `POST` | `/api/services/:name/duplicate` | **Duplication** d'un service (définition complète, nom neuf) — `404` si la source n'existe pas |
+| `POST` | `/api/services/:name/rename` | **Renommage** (le nom = l'identifiant appelé par les clients) — `404` si le service n'existe pas |
 | `PUT` | `/api/services/:name` | Mise à jour |
 | `DELETE` | `/api/services/:name` | Suppression |
 
@@ -172,6 +173,40 @@ Un service ne porte **aucun secret** : la réponse est le service lui-même.
 (`409` `CONFLICT` si dupliqué), `providerId` existant, bornes numériques
 (`contextWindow` ∈ [1, 100 000 000], `maxOutputTokens` ∈ [1, 10 000 000],
 `maxConcurrency` ∈ [1, 1000], ≤ 16 replis).
+
+### `POST /api/services/:name/rename` — renommage d'un service
+
+Renomme un service **en place** : seul le `name` change (étapes, capacités,
+`prioritaire`, `rolling`, `enabled`, `createdAt` et **l'ordre** dans la liste
+sont intacts ; `updatedAt` est touché).
+
+⚠️ **Le nom d'un service EST l'identifiant que les clients envoient** :
+`model: "Deepseek-Slow"` sur `POST /v1/chat/completions` et
+`POST /v1/responses`, `GET /v1/models/:id` ; il figure aussi dans
+`GET /v1/models`. Après un renommage, **l'ancien nom ne répond plus** : chaque
+client (Pi-Web, Yuki…) doit être mis à jour.
+
+⚠️ **L'historique d'appels n'est pas migré** : le journal enregistre le nom du
+service **par appel** — l'activité d'avant et d'après le renommage forme deux
+séries distinctes (filtre `?service=` de `/api/calls`, tableau de bord).
+Rien d'autre ne référence un service par son nom côté serveur (les niveaux de
+réflexion appris sont indexés `provider|model`, la clé d'affinité porte sur le
+fournisseur, les étapes portent `providerId`).
+
+- **Corps** : `{ "name": "…" }` — liste blanche (`name` seul ; un autre champ
+  ⇒ `400`).
+- **Réponse** : `200` `{ "service": … }` (même forme que `PUT /api/services/:name`).
+  Un `name` **identique** à l'actuel répond `200` sans rien écrire (idempotent).
+- **Erreurs** : `404` `NOT_FOUND` si le service n'existe pas ; `400`
+  `VALIDATION_ERROR` si le nom manque ou sort de `NAME_PATTERN` (lettres,
+  chiffres, espace, point, souligné, tiret ; 63 caractères max ; **pas de
+  parenthèses**) ; `409` `CONFLICT` si le nom est déjà pris (aucun écrasement).
+
+```sh
+curl -X POST http://switchy.local:3008/api/services/Deepseek-Slow/rename \
+  -H 'Content-Type: application/json' -b cookies.txt -H "X-CSRF-Token: $CSRF" \
+  -d '{"name":"Deepseek-Rapide"}'
+```
 
 ## Réglages — `/api/settings` (ADMIN : session)
 
